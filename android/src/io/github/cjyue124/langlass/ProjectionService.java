@@ -39,16 +39,35 @@ public final class ProjectionService extends Service {
     private int width,height;
     static volatile int screenWidth, screenHeight;
     private final ByteArrayOutputStream jpeg=new ByteArrayOutputStream(256*1024);
-    private String host;
+    private String host,computerName;
+    private int frameRate;
+    private boolean smooth;
     private WebSocketClient socket;
     private volatile boolean streaming, ended, interactive;
     private volatile boolean requested;
     private boolean controlSession;
     private boolean listenForLock;
     private long lastMessage, nextFrame;
-    private static final long FRAME_NS = 1_000_000_000L / 30;
+    private long frameNs;
     private Image pendingImage;
     private final AtomicInteger outstanding=new AtomicInteger();
+
+    private volatile long started;
+    private volatile String videoSize="";
+    static long elapsedSeconds() {
+        ProjectionService s=live;
+        return s==null || s.started==0 ? 0:(SystemClock.elapsedRealtime()-s.started)/1000;
+    }
+    static String destination(){
+        ProjectionService s=live;
+        if(s==null || s.host==null)return "正在建立连接…";
+        return (PhoneSettings.valid(s.computerName)?s.computerName:"Windows 电脑")+"   ·   "+s.host;
+    }
+    static String details(){
+        ProjectionService s=live;
+        if(s==null || s.videoSize.isEmpty())return "等待电脑确认";
+        return s.videoSize+"   ·   最高 "+s.frameRate+" FPS";
+    }
 
     static boolean active() {return live!=null && !live.ended;}
     static boolean canControl() {
@@ -79,6 +98,11 @@ public final class ProjectionService extends Service {
         Intent grant=intent.getParcelableExtra("result");
         if(host==null || pin==null || !pin.matches("[0-9]{6}") || grant==null){end("配对信息无效");return START_NOT_STICKY;}
         controlSession=requested=intent.getBooleanExtra("control",false) && TouchService.available();
+        PhoneSettings prefs=new PhoneSettings(this);
+        computerName=intent.getStringExtra("name");
+        smooth=prefs.smooth();
+        frameRate=prefs.fps();
+        frameNs=1_000_000_000L/frameRate;
         notice="正在连接 "+host;
         NotificationManager nm=getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel(CHANNEL,"正在共享屏幕",NotificationManager.IMPORTANCE_LOW));
@@ -155,7 +179,7 @@ public final class ProjectionService extends Service {
     private void handle(String msg) {
         if(ended)return;
         lastMessage=SystemClock.elapsedRealtime();
-        if(msg.equals("pending")) update("等待电脑端确认 · "+host);
+        if(msg.equals("pending")) update("正在等待电脑确认");
         else if(msg.equals("ping")) send("pong");
         else if(msg.equals("video jpeg")) {
             encoder.post(()->fallback(avc));
@@ -168,7 +192,9 @@ public final class ProjectionService extends Service {
             if(streaming)return;
             interactive=msg.endsWith("control") && requested && TouchService.available();
             if(controlSession && !interactive) TouchService.release();
+            started=SystemClock.elapsedRealtime();
             streaming=true;
+            new PhoneSettings(this).record(host,computerName);
             if(msg.endsWith("control") && !interactive) send("revoke");
             update(interactive?"正在投屏 · 允许电脑控制":"正在投屏 · 仅观看");
             displays.registerDisplayListener(rotation,encoder);
@@ -177,7 +203,7 @@ public final class ProjectionService extends Service {
         else if(msg.equals("ended")) end("电脑已结束连接");
         else if(msg.equals("denied")) end("电脑拒绝了投屏请求");
         else if(msg.equals("invalid")) end("配对码无效，请核对新码");
-        else if(msg.equals("expired")) end("请求已过期，请重新扫码");
+        else if(msg.equals("expired")) end("请求已过期，请重新连接");
         else if(msg.equals("busy") || msg.equals("limited")) end("电脑正忙，请稍后重试");
         else if(interactive && (msg.startsWith("touch ") || msg.startsWith("key ") || msg.startsWith("replace "))) {
             send(TouchService.perform(msg)?"ok":"blocked");
@@ -228,16 +254,17 @@ public final class ProjectionService extends Service {
             if ((reader!=null || (avc!=null && !jpegOnly)) &&
                 m.widthPixels==screenWidth && m.heightPixels==screenHeight)return;
             screenWidth=m.widthPixels;screenHeight=m.heightPixels;
-            float scale=Math.min(1f,Math.min(1920f/Math.max(screenWidth,screenHeight),
-                1080f/Math.min(screenWidth,screenHeight)));
+            float scale=Math.min(1f,Math.min((smooth?1280f:1920f)/Math.max(screenWidth,screenHeight),
+                (smooth?720f:1080f)/Math.min(screenWidth,screenHeight)));
             width=Math.max(2,Math.round(screenWidth*scale/2f)*2);
             height=Math.max(2,Math.round(screenHeight*scale/2f)*2);
+            videoSize=width+" × "+height;
             if(virtual!=null)virtual.setSurface(null);
             if(avc!=null){avc.close(); avc=null;}
             discardPending();
             if(reader!=null){reader.close();reader=null;}
             if(!jpegOnly) {
-                avc=new AvcSender(width,height,encoder,videoOutput);
+                avc=new AvcSender(width,height,frameRate,encoder,videoOutput);
                 try {
                     attach(avc.open(),m.densityDpi);
                     return;
@@ -288,8 +315,8 @@ public final class ProjectionService extends Service {
             encoder.postDelayed(drain,(delay+500_000L)/1_000_000L);
             return;
         }
-        if(nextFrame==0 || delay < -FRAME_NS)nextFrame=now;
-        nextFrame+=FRAME_NS;
+        if(nextFrame==0 || delay < -frameNs)nextFrame=now;
+        nextFrame+=frameNs;
         try {
             try (Image img=pendingImage) {
                 pendingImage=null;

@@ -8,6 +8,8 @@ const stage = byId('stage');
 const canvas = byId('screen');
 const context = canvas.getContext('2d', { alpha:false });
 const tools = byId('tools');
+const pinnedTools = window.LanGlassLink?.fixedTools() === true;
+if (pinnedTools) viewer.classList.add('fixedTools');
 const theme = document.querySelector('meta[name="theme-color"]');
 let mode = 'control', controlling = false, waiting = false;
 let hideTimer, toastTimer;
@@ -28,7 +30,7 @@ function showTools() {
   if (viewer.hidden || !byId('typing').hidden || !byId('files').hidden || !byId('settings').hidden) return;
   tools.hidden = false;
   byId('handle').hidden = true;
-  if (viewport.covered()) hideTimer = setTimeout(() => {
+  if (!pinnedTools && viewport.covered()) hideTimer = setTimeout(() => {
     tools.hidden = true;
     byId('handle').hidden = false;
   }, 4000);
@@ -148,6 +150,12 @@ function finish(text, error = false) {
   byId('form').hidden = false;
   byId('cancel').hidden = true;
   statusText('连接电脑', text, error);
+  if (window.LanGlassLink) {
+    byId('form').hidden = true;
+    const result=text.replace('请重新扫码或输入配对码','请重新输入配对码')
+      .replace('可重新扫码或输入配对码','可重新输入配对码').replace('请重新扫码','请重新连接');
+    window.LanGlassLink.leave(result);
+  }
   updateControl(false);
   byId('toast').hidden = true;
   if (ws) {
@@ -350,6 +358,7 @@ function connect(pin) {
     if (data === 'ping') ws.send('pong');
     else if (data === 'files-only') {
       approved = true;
+      window.LanGlassLink?.approved();
       pairing.hidden = true;
       viewer.hidden = false;
       files.show(true);
@@ -367,6 +376,11 @@ function connect(pin) {
     } else if (approved && data === 'input-blocked') notify('无法操作此窗口，请检查电脑端权限');
     else if (data === 'approved') {
       approved = true;
+      if (window.LanGlassLink) {
+        window.LanGlassLink.approved();
+        const preferred = window.LanGlassLink.quality();
+        if (['smooth','clear','native'].includes(preferred)) ws.send('quality '+preferred);
+      }
       offerVideo(ws);
       statusText('已获授权', '正在接收桌面画面…');
     } else if (approved && data instanceof ArrayBuffer) {
@@ -423,3 +437,7 @@ function readLink() {
 }
 window.addEventListener('hashchange', readLink);
 readLink();
+if (window.LanGlassLink && code.value.length === 6) {
+  selectMode(window.LanGlassLink.mode());
+  connect(code.value);
+}

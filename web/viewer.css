@@ -118,6 +118,10 @@ footer { color: #647781; font-size: 13px; margin-top: 22px; }
   overflow: hidden;
   touch-action: none;
 }
+#viewer.fixedTools #stage { bottom:calc(76px + env(safe-area-inset-bottom)); }
+@media(max-height:560px) {
+  #viewer.fixedTools #stage { bottom:calc(58px + env(safe-area-inset-bottom)); }
+}
 #screen {
   display: block;
   transform-origin: top left;

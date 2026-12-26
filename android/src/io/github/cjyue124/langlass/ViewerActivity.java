@@ -24,7 +24,8 @@ public final class ViewerActivity extends Activity {
     private static final int PICK = 7, SAVE = 8;
     private WebView browser;
     private ValueCallback<Uri[]> callback;
-    private String base;
+    private String base,mode;
+    private boolean approved;
     private final Link link = new Link();
     private final Receiver receiver = new Receiver();
 
@@ -33,6 +34,8 @@ public final class ViewerActivity extends Activity {
         String host=MainActivity.endpoint(getIntent().getStringExtra("host"));
         String code=getIntent().getStringExtra("code");
         if (host==null || code==null || !code.matches("[0-9]{6}")) {finish();return;}
+        mode=getIntent().getStringExtra("mode");
+        if(!"control".equals(mode) && !"view".equals(mode) && !"files".equals(mode)){finish();return;}
         base="https://"+host;
         browser=new WebView(this);
         WebSettings s=browser.getSettings();
@@ -79,9 +82,28 @@ public final class ViewerActivity extends Activity {
         });
         browser.addJavascriptInterface(receiver,"LanGlassSave");
         browser.addJavascriptInterface(link,"LanGlassLink");
+        if(!"files".equals(mode) && new PhoneSettings(this).awake())browser.setKeepScreenOn(true);
         setContentView(browser);
         MainActivity.fitInsets(browser);
         browser.loadUrl(base+"/#code="+code);
+    }
+
+    private void leave(String message){
+        if(isFinishing() || isDestroyed())return;
+        setResult(RESULT_OK,new Intent().putExtra("message",message).putExtra("approved",approved));
+        finish();
+    }
+
+    @Override public void onBackPressed(){
+        if(!approved){leave("已取消连接");return;}
+        browser.evaluateJavascript("(()=>{for(const id of ['settings','typing','files']){"+
+            "if(!document.getElementById(id).hidden){const button=document.getElementById("+
+            "id==='settings'?'closeSettings':id==='typing'?'closeTyping':'closeFiles');"+
+            "if(button && !button.hidden){button.click();return true;}}}return false;})()",value->{
+            if(!"true".equals(value) && !isFinishing())new android.app.AlertDialog.Builder(this)
+                .setTitle("断开与电脑的连接？").setMessage("当前会话和进行中的文件传输将结束。")
+                .setNegativeButton("继续连接",null).setPositiveButton("断开",(d,i)->leave("已断开连接")).show();
+        });
     }
 
     @Override protected void onActivityResult(int request,int result,Intent data) {
@@ -117,6 +139,19 @@ public final class ViewerActivity extends Activity {
                 if(client==sender && !isFinishing() && !isDestroyed())
                     browser.evaluateJavascript("window.lanEvent("+id+",'"+kind+"',"+data+")",null);
             });
+        }
+        @JavascriptInterface public String mode(){return mode;}
+        @JavascriptInterface public boolean fixedTools(){return new PhoneSettings(ViewerActivity.this).fixedTools();}
+        @JavascriptInterface public String quality(){return new PhoneSettings(ViewerActivity.this).quality();}
+        @JavascriptInterface public void approved(){
+            runOnUiThread(()->{
+                if(approved || isFinishing() || isDestroyed())return;
+                approved=true;
+                new PhoneSettings(ViewerActivity.this).record(base.substring(8),getIntent().getStringExtra("name"));
+            });
+        }
+        @JavascriptInterface public void leave(String message){
+            runOnUiThread(()->ViewerActivity.this.leave(message));
         }
         @JavascriptInterface public synchronized void open(int id) {
             if(disposed)return;

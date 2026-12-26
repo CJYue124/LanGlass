@@ -19,29 +19,30 @@ final class AvcSender extends MediaCodec.Callback {
     }
     private final Handler worker;
     private final Output output;
-    private final int width,height;
+    private final int width,height,fps;
     private MediaCodec codec;
     private Surface surface;
     private byte[] headers;
     private boolean waiting=true,closed,delivered;
     private final Runnable timeout=()->{if(!delivered)fail();};
 
-    AvcSender(int w,int h,Handler worker,Output output) {
+    AvcSender(int w,int h,int rate,Handler worker,Output output) {
         this.worker=worker;
         this.output=output;
         width=w;
         height=h;
+        fps=rate;
     }
 
     Surface open() throws IOException {
         MediaFormat type=MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC,width,height);
         type.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-        type.setInteger(MediaFormat.KEY_FRAME_RATE,30);
-        type.setInteger(MediaFormat.KEY_BIT_RATE,Math.min(10_000_000,Math.max(2_000_000,width*height*5)));
+        type.setInteger(MediaFormat.KEY_FRAME_RATE,fps);
+        type.setInteger(MediaFormat.KEY_BIT_RATE,Math.min(10_000_000,Math.max(2_000_000,width*height*(fps==15?3:5))));
         type.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL,1);
         type.setInteger(MediaFormat.KEY_PRIORITY,0);
         if(Build.VERSION.SDK_INT>=29) {
-            type.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER,30f);
+            type.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER,(float)fps);
             type.setInteger(MediaFormat.KEY_MAX_B_FRAMES,0);
         }
         codec=MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
