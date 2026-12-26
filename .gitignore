@@ -1,0 +1,7 @@
+.work/
+dist/
+__pycache__/
+.vs/
+*.user
+*.log
+Thumbs.db

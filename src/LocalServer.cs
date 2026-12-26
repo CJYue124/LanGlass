@@ -1,0 +1,296 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+
+namespace LanGlass
+{
+    internal sealed class LanAddress
+    {
+        public string Name;
+        public IPAddress IP, Mask;
+        private int priority;
+
+        public override string ToString() { return Name + "   " + IP; }
+
+        private static bool IsPrivate(IPAddress ip)
+        {
+            byte[] a = ip.GetAddressBytes();
+            return a.Length == 4 && (a[0] == 10 ||
+                (a[0] == 172 && a[1] >= 16 && a[1] <= 31) ||
+                (a[0] == 192 && a[1] == 168) || (a[0] == 169 && a[1] == 254) ||
+                (a[0] == 100 && a[1] >= 64 && a[1] <= 127));
+        }
+
+        public bool Allows(IPAddress peer)
+        {
+            if (!IsPrivate(peer)) return false;
+            byte[] mask = Mask.GetAddressBytes(), local = IP.GetAddressBytes(), remote = peer.GetAddressBytes();
+            for (int i = 0; i < 4; i++)
+                if ((local[i] & mask[i]) != (remote[i] & mask[i])) return false;
+            return true;
+        }
+
+        public static List<LanAddress> GetAll()
+        {
+            var result = new List<LanAddress>();
+            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (nic.OperationalStatus != OperationalStatus.Up) continue;
+                var info = nic.GetIPProperties();
+                foreach (var ip in info.UnicastAddresses)
+                {
+                    if (!IsPrivate(ip.Address) || ip.IPv4Mask == null || ip.IPv4Mask.Equals(IPAddress.Any)) continue;
+                    int rank = info.GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork) ? 10 : 0;
+                    if (nic.NetworkInterfaceType == NetworkInterfaceType.Wireless80211) rank += 2;
+                    if (nic.NetworkInterfaceType == NetworkInterfaceType.Ethernet) rank++;
+                    result.Add(new LanAddress { Name = nic.Name, IP = ip.Address, Mask = ip.IPv4Mask, priority = rank });
+                }
+            }
+            return result.OrderByDescending(a => a.priority).ToList();
+        }
+    }
+
+    // Only one selected interface. No HTTP.sys reservation, wildcard binding or firewall changes.
+    internal sealed class LocalServer : IDisposable
+    {
+        public readonly LanAddress Address;
+        public readonly string Url;
+        public readonly Pairing Pairing = new Pairing();
+        private readonly TcpListener listener;
+        private readonly HashSet<TcpClient> clients = new HashSet<TcpClient>();
+        private volatile bool stopped;
+        public bool Failed { get; private set; }
+
+        public LocalServer(LanAddress address)
+        {
+            Address = address;
+            for (int port = 47321; ; port++)
+            {
+                listener = new TcpListener(address.IP, port);
+                listener.ExclusiveAddressUse = true;
+                try { listener.Start(16); break; }
+                catch (SocketException ex)
+                {
+                    listener.Stop();
+                    if (port >= 47330 || (ex.SocketErrorCode != SocketError.AddressAlreadyInUse &&
+                        ex.SocketErrorCode != SocketError.AccessDenied)) throw;
+                }
+            }
+            Url = "http://" + listener.LocalEndpoint;
+            new Thread(Listen) { IsBackground = true, Name = "LAN listener" }.Start();
+        }
+
+        private void Listen()
+        {
+            try
+            {
+                while (!stopped)
+                {
+                    TcpClient client = listener.AcceptTcpClient();
+                    lock (clients)
+                    {
+                        var peer = (IPEndPoint)client.Client.RemoteEndPoint;
+                        if (stopped || clients.Count >= 12 || peer == null || !Address.Allows(peer.Address))
+                        {
+                            client.Close();
+                            continue;
+                        }
+                        clients.Add(client);
+                        ThreadPool.QueueUserWorkItem(_ => Serve(client, peer.Address));
+                    }
+                }
+            }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { Failed = !stopped; }
+            catch (SocketException) { Failed = !stopped; }
+        }
+
+        private void Serve(TcpClient client, IPAddress peer)
+        {
+            try
+            {
+                NetworkStream stream;
+                lock (clients)
+                {
+                    if (stopped) return;
+                    client.NoDelay = true;
+                    client.ReceiveTimeout = 4000;
+                    client.SendTimeout = 3000;
+                    stream = client.GetStream();
+                }
+                Dictionary<string, string> headers;
+                string path = ReadRequest(stream, out headers);
+                if (stopped || headers["Host"] != Url.Substring(7)) return;
+                if (path == "/view")
+                {
+                    if (headers["Origin"] != Url || !headers["Upgrade"].Equals("websocket", StringComparison.OrdinalIgnoreCase)
+                        || !headers["Connection"].Split(',').Any(v => v.Trim().Equals("upgrade", StringComparison.OrdinalIgnoreCase))
+                        || headers["Sec-WebSocket-Version"] != "13") return;
+                    var socket = new ViewSocket(client, stream, headers["Sec-WebSocket-Key"]);
+                    string agent;
+                    headers.TryGetValue("User-Agent", out agent);
+                    Pairing.Handle(socket, peer.ToString(), agent ?? "");
+                    return;
+                }
+
+                string type;
+                switch (path)
+                {
+                    case "/favicon.ico":
+                        Write(stream, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+                        return;
+                    case "/": path = "/index.html"; type = "text/html"; break;
+                    case "/viewer.js": type = "text/javascript"; break;
+                    case "/viewer.css": type = "text/css"; break;
+                    default:
+                        Write(stream, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        return;
+                }
+                using (var file = Assembly.GetExecutingAssembly().GetManifestResourceStream(path.Substring(1)))
+                {
+                    Write(stream, "HTTP/1.1 200 OK\r\nContent-Type: " + type + "; charset=utf-8\r\nContent-Length: " +
+                        file.Length + "\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n" +
+                        "X-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; script-src 'self'; " +
+                        "style-src 'self'; img-src 'self' blob:; connect-src ws://" + Url.Substring(7) +
+                        "; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\nConnection: close\r\n\r\n");
+                    file.CopyTo(stream);
+                }
+            }
+            catch (IOException) { }
+            catch (SocketException) { }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+            catch (FormatException) { }
+            catch (KeyNotFoundException) { }
+            finally
+            {
+                lock (clients) clients.Remove(client);
+                client.Close();
+            }
+        }
+
+        private static string ReadRequest(NetworkStream stream, out Dictionary<string, string> headers)
+        {
+            // The browser has to wait for the upgrade response before sending the first message.
+            byte[] bytes = new byte[8192];
+            int used = 0;
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            while (used < bytes.Length && timer.ElapsedMilliseconds < 5000)
+            {
+                int n = stream.Read(bytes, used, bytes.Length - used);
+                if (n == 0) break;
+                used += n;
+                if (used < 4 || bytes[used-4] != 13 || bytes[used-3] != 10 || bytes[used-2] != 13 || bytes[used-1] != 10) continue;
+                var lines = Encoding.ASCII.GetString(bytes, 0, used - 4).Split(new[] { "\r\n" }, StringSplitOptions.None);
+                string[] request = lines[0].Split(' ');
+                if (request.Length != 3 || request[0] != "GET" || request[2] != "HTTP/1.1") break;
+                headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                for (int i = 1; i < lines.Length; i++)
+                {
+                    int colon = lines[i].IndexOf(':');
+                    if (colon <= 0) throw new FormatException();
+                    string name = lines[i].Substring(0, colon);
+                    if (headers.ContainsKey(name)) throw new FormatException();
+                    headers.Add(name, lines[i].Substring(colon + 1).Trim());
+                }
+                return request[1];
+            }
+            throw new FormatException();
+        }
+
+        public static void Write(Stream stream, string value)
+        {
+            byte[] data = Encoding.ASCII.GetBytes(value);
+            stream.Write(data, 0, data.Length);
+        }
+
+        public void Dispose()
+        {
+            stopped = true;
+            Pairing.Stop();
+            listener.Stop();
+            lock (clients)
+                foreach (var c in clients) c.Close();
+        }
+    }
+
+    // RFC 6455 subset. Clients only send short, unfragmented ASCII commands.
+    internal sealed class ViewSocket
+    {
+        private readonly Socket socket;
+        private readonly NetworkStream stream;
+        private readonly byte[] buffer = new byte[131];
+
+        public ViewSocket(TcpClient client, NetworkStream stream, string key)
+        {
+            if (key.Length != 24 || Convert.FromBase64String(key).Length != 16) throw new FormatException();
+            socket = client.Client;
+            if (socket == null) throw new ObjectDisposedException("socket");
+            this.stream = stream;
+            using (var sha = SHA1.Create())
+            {
+                var input = Encoding.ASCII.GetBytes(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+                LocalServer.Write(stream, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n" +
+                    "Sec-WebSocket-Accept: " + Convert.ToBase64String(sha.ComputeHash(input)) + "\r\n\r\n");
+            }
+        }
+
+        public bool Readable(int microseconds) { return socket.Poll(microseconds, SelectMode.SelectRead); }
+
+        private void ReadExactly(int size)
+        {
+            int offset = 0;
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            while (offset < size)
+            {
+                int n = stream.Read(buffer, offset, size - offset);
+                if (n == 0 || timer.ElapsedMilliseconds > 4500) throw new EndOfStreamException();
+                offset += n;
+            }
+        }
+
+        public string Receive()
+        {
+            ReadExactly(2);
+            int op = buffer[0], size = buffer[1] & 127;
+            if (buffer[1] < 128 || size > 125) throw new FormatException();
+            ReadExactly(size + 4);
+            for (int i = 0; i < size; i++) buffer[i+4] ^= buffer[i%4];
+            switch (op)
+            {
+                case 0x81: return Encoding.ASCII.GetString(buffer, 4, size);
+                case 0x88: Send(8, new ArraySegment<byte>(buffer, 4, size)); throw new EndOfStreamException();
+                case 0x89: Send(10, new ArraySegment<byte>(buffer, 4, size)); return "";
+                case 0x8A: return "";
+                default: throw new FormatException();
+            }
+        }
+
+        public void Text(string message) { Send(1, new ArraySegment<byte>(Encoding.ASCII.GetBytes(message))); }
+        public void Frame(ArraySegment<byte> data) { Send(2, data); }
+
+        private void Send(byte op, ArraySegment<byte> data)
+        {
+            int count = data.Count;
+            int extended = count < 126 ? 0 : count <= 65535 ? 2 : 8;
+            var header = new byte[2 + extended];
+            header[0] = (byte)(128 | op);
+            header[1] = (byte)(extended == 0 ? count : extended == 2 ? 126 : 127);
+            for (int i = header.Length - 1; i >= 2; i--)
+            {
+                header[i] = (byte)count;
+                count >>= 8;
+            }
+            stream.Write(header, 0, header.Length);
+            if (data.Count > 0) stream.Write(data.Array, data.Offset, data.Count);
+        }
+    }
+}

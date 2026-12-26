@@ -1,0 +1,349 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Linq;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+using Microsoft.Win32;
+using QRCoder;
+
+namespace LanGlass
+{
+    internal sealed class MainWindow : Form
+    {
+        private static readonly Color Ink = Color.FromArgb(18, 44, 62), Muted = Color.FromArgb(86, 108, 121),
+            Teal = Color.FromArgb(0, 126, 118), Mint = Color.FromArgb(227, 246, 240),
+            Line = Color.FromArgb(219, 231, 231), Red = Color.FromArgb(190, 64, 59);
+        private readonly Timer timer = new Timer { Interval = 180 };
+        private readonly ToolTip tip = new ToolTip { InitialDelay = 300 };
+        private readonly Button copy, refresh, choose, allow, deny, end, retry;
+        private readonly float dpi;
+        private readonly Icon logo;
+        private List<LanAddress> networks = new List<LanAddress>();
+        private LocalServer server;
+        private Viewer viewer;
+        private Phase? phase;
+        private string code, info, problem;
+        private Bitmap qr;
+        private bool locked;
+        private int retryTicks;
+
+        [DllImport("user32.dll")]
+        private static extern bool FlashWindow(IntPtr window, bool invert);
+
+        public MainWindow()
+        {
+            Text = "局域网投屏   ·   LanGlass";
+            Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            logo = new Icon(Icon, 48, 48);
+            DoubleBuffered = true;
+            StartPosition = FormStartPosition.CenterScreen;
+            BackColor = Color.FromArgb(243, 248, 248);
+            FormBorderStyle = FormBorderStyle.FixedSingle;
+            MaximizeBox = false;
+            AutoScaleMode = AutoScaleMode.None;
+            using (var g = CreateGraphics()) dpi = g.DpiX / 96f;
+            ClientSize = new Size(Px(668), Px(418));
+
+            choose = ActionButton("", "切换局域网", 22, 367, 172, 33, BackColor, Muted, PickNetwork);
+            copy = ActionButton("\uE8C8", "复制地址", 574, 193, 36, 34, Color.White, Teal, CopyUrl);
+            refresh = ActionButton("\uE72C", "更换配对码", 574, 274, 36, 34, Color.White, Teal,
+                delegate { if (server != null) server.Pairing.Renew(); UpdateState(); });
+            deny = ActionButton("拒绝", "拒绝", 253, 263, 110, 44, BackColor, Ink, delegate { Decide(Phase.Denied); });
+            allow = ActionButton("允许查看", "允许查看", 377, 263, 145, 44, Teal, Color.White, delegate { Decide(Phase.Approved); });
+            end = ActionButton("结束共享", "结束共享", 253, 263, 145, 44, Red, Color.White, delegate { Decide(Phase.Ended); });
+            retry = ActionButton("重新检测", "重新检测", 253, 263, 145, 44, Teal, Color.White, delegate { Connect(null); });
+
+            Shown += delegate
+            {
+                NetworkChange.NetworkAddressChanged += NetworkChanged;
+                SystemEvents.SessionSwitch += SessionChanged;
+                SystemEvents.PowerModeChanged += PowerChanged;
+                Connect(null);
+                timer.Start();
+            };
+            timer.Tick += delegate
+            {
+                if (!locked && (server == null || server.Failed) && ++retryTicks >= 28) Connect(null);
+                else UpdateState();
+            };
+        }
+
+        private int Px(float n) { return (int)Math.Round(dpi * n); }
+
+        private Button ActionButton(string title, string hint, int x, int y, int w, int h, Color bg, Color fg, EventHandler click)
+        {
+            bool glyph = title.Length == 1;
+            var b = new RoundedButton
+            {
+                Bounds = new Rectangle(Px(x), Px(y), Px(w), Px(h)),
+                BackColor = bg, ForeColor = fg, Text = title, AccessibleName = hint,
+                Font = new Font(glyph ? "Segoe MDL2 Assets" : "Microsoft YaHei UI",
+                    glyph ? 16 : h < 40 ? 13 : 15, glyph || h < 40 ? FontStyle.Regular : FontStyle.Bold, GraphicsUnit.Pixel),
+                Cursor = Cursors.Hand, FlatStyle = FlatStyle.Flat, Visible = false
+            };
+            b.FlatAppearance.BorderSize = 0;
+            b.Click += click;
+            if (glyph) tip.SetToolTip(b, hint);
+            Controls.Add(b);
+            return b;
+        }
+
+        private void Decide(Phase decision)
+        {
+            if (server != null) server.Pairing.Decide(viewer, decision);
+            UpdateState();
+        }
+
+        private void CopyUrl(object sender, EventArgs e)
+        {
+            if (server == null) return;
+            try { Clipboard.SetText(server.Url); tip.Show("地址已复制", copy, 0, -Px(28), 1200); }
+            catch (ExternalException) { tip.Show("剪贴板正忙，请重试", copy, 0, -Px(28), 1500); }
+        }
+
+        private void PickNetwork(object sender, EventArgs e)
+        {
+            var menu = new ContextMenuStrip();
+            foreach (var item in networks)
+            {
+                var option = new ToolStripMenuItem(item.ToString()) { Checked = server != null && item.IP.Equals(server.Address.IP) };
+                option.Click += delegate { Connect(item); };
+                menu.Items.Add(option);
+            }
+            menu.Closed += delegate { BeginInvoke((Action)menu.Dispose); };
+            menu.Show(choose, new Point(0, choose.Height));
+        }
+
+        private void OnUi(Action action)
+        {
+            try { if (IsHandleCreated && !IsDisposed) BeginInvoke(action); }
+            catch (InvalidOperationException) { }
+        }
+
+        private void NetworkChanged(object sender, EventArgs e) { OnUi(delegate { Connect(null); }); }
+        private void SessionChanged(object sender, SessionSwitchEventArgs e)
+        {
+            if (e.Reason == SessionSwitchReason.SessionLock || e.Reason == SessionSwitchReason.ConsoleDisconnect ||
+                e.Reason == SessionSwitchReason.RemoteDisconnect)
+                OnUi(delegate { locked = true; Disconnect(); UpdateState(); });
+            if (e.Reason == SessionSwitchReason.SessionUnlock || e.Reason == SessionSwitchReason.ConsoleConnect ||
+                e.Reason == SessionSwitchReason.RemoteConnect)
+                OnUi(delegate { locked = false; Connect(null); });
+        }
+        private void PowerChanged(object sender, PowerModeChangedEventArgs e)
+        {
+            if (e.Mode == PowerModes.Suspend) OnUi(delegate { Disconnect(); UpdateState(); });
+            if (e.Mode == PowerModes.Resume) OnUi(delegate { Connect(null); });
+        }
+
+        private void Disconnect()
+        {
+            if (server != null) { server.Dispose(); server = null; }
+        }
+
+        private void Connect(LanAddress selected)
+        {
+            if (locked) return;
+            retryTicks = 0;
+            try
+            {
+                networks = LanAddress.GetAll();
+                if (selected == null && server != null && !server.Failed)
+                    selected = server.Address;
+                var next = selected == null ? null : networks.FirstOrDefault(a =>
+                    a.IP.Equals(selected.IP) && a.Mask.Equals(selected.Mask));
+                if (next == null) next = networks.FirstOrDefault();
+                if (server == null || server.Failed || next == null ||
+                    !next.IP.Equals(server.Address.IP) || !next.Mask.Equals(server.Address.Mask))
+                {
+                    Disconnect();
+                    if (next != null) server = new LocalServer(next);
+                }
+                problem = "连接 Wi-Fi 或有线局域网后，将自动重试。";
+            }
+            catch (NetworkInformationException) { Disconnect(); problem = "无法读取网络信息，请检查网络连接。"; }
+            catch (SocketException) { Disconnect(); problem = "无法监听本地地址，请检查网络或端口占用。"; }
+            UpdateState();
+            Invalidate();
+        }
+
+        private void UpdateState()
+        {
+            var current = server == null ? null : server.Pairing.Active;
+            Phase? state = current == null ? (Phase?)null : current.State;
+            string pin = server == null || current != null ? null : server.Pairing.Code;
+            string detail = "";
+            if (state == Phase.Pending)
+                detail = "请核对设备，" + Math.Max(0, Pairing.RequestSeconds - (int)current.Waiting.Elapsed.TotalSeconds) + " 秒后请求失效";
+            if (state == Phase.Approved)
+                detail = current.Sharing.Elapsed.ToString(@"hh\:mm\:ss") +
+                    (current.Height > 0 ? "     " + current.Width + " × " + current.Height +
+                        (current.Fps > 0 ? "     " + current.Fps + " FPS" : "") : "     正在采集桌面…");
+            string identity = pin == null ? null : server.Url + "/#code=" + pin;
+            bool changed = viewer != current || phase != state || code != identity || info != detail;
+            bool request = viewer != current && state == Phase.Pending;
+            viewer = current;
+            phase = state;
+            info = detail;
+            if (code != identity)
+            {
+                code = identity;
+                if (qr != null) { qr.Dispose(); qr = null; }
+                if (code != null)
+                {
+                    using (var data = QRCodeGenerator.GenerateQrCode(code, QRCodeGenerator.ECCLevel.M))
+                    using (var image = new QRCode(data))
+                        qr = image.GetGraphic(Math.Max(1, Px(238) / data.ModuleMatrix.Count), Ink, Color.White, true);
+                }
+            }
+            copy.Visible = refresh.Visible = code != null;
+            allow.Visible = deny.Visible = state == Phase.Pending;
+            end.Visible = state == Phase.Approved;
+            retry.Visible = server == null && !locked;
+            choose.Visible = server != null && networks.Count > 1 && current == null;
+            if (choose.Visible) choose.Text = server.Address.Name + "  ˅";
+            if (request)
+            {
+                if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+                deny.Select();
+                FlashWindow(Handle, true);
+            }
+            if (changed) Invalidate();
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            NetworkChange.NetworkAddressChanged -= NetworkChanged;
+            SystemEvents.SessionSwitch -= SessionChanged;
+            SystemEvents.PowerModeChanged -= PowerChanged;
+            timer.Dispose();
+            tip.Dispose();
+            Disconnect();
+            if (qr != null) qr.Dispose();
+            logo.Dispose();
+            base.OnFormClosed(e);
+        }
+
+        private void Label(Graphics g, string value, int x, int y, int w, int h, int size, Color color,
+            bool bold = false, string family = "Microsoft YaHei UI", bool right = false)
+        {
+            using (var font = new Font(family, size * dpi, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
+            {
+                TextRenderer.DrawText(g, value, font, new Rectangle(Px(x), Px(y), Px(w), Px(h)), color,
+                    TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.VerticalCenter |
+                    TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | (right ? TextFormatFlags.Right : TextFormatFlags.Left));
+            }
+        }
+
+        private static GraphicsPath Round(Rectangle rect, int radius)
+        {
+            var path = new GraphicsPath();
+            int d = 2 * radius;
+            path.AddArc(rect.X, rect.Y, d, d, 180, 90);
+            path.AddArc(rect.Right-d, rect.Y, d, d, 270, 90);
+            path.AddArc(rect.Right-d, rect.Bottom-d, d, d, 0, 90);
+            path.AddArc(rect.X, rect.Bottom-d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.DrawIcon(logo, new Rectangle(Px(28), Px(21), Px(38), Px(38)));
+            Label(g, "局域网投屏", 77, 19, 132, 40, 23, Ink, true);
+            Label(g, "v0.1.0", 208, 23, 198, 36, 14, Muted, false, "Segoe UI");
+            bool offline = server == null;
+            string status = offline ? "未连接" : phase == Phase.Pending ? "等待确认" :
+                phase == Phase.Approved ? "正在共享" : phase != null ? "断开中" : "等待连接";
+            Color accent = offline ? Muted : phase == Phase.Pending ? Color.FromArgb(167, 98, 0) : Teal;
+            using (var pill = Round(new Rectangle(Px(533), Px(25), Px(108), Px(31)), Px(15)))
+            using (var fill = new SolidBrush(offline ? Line : phase == Phase.Pending ? Color.FromArgb(255, 241, 210) : Mint))
+            using (var dot = new SolidBrush(accent))
+            {
+                g.FillPath(fill, pill);
+                g.FillEllipse(dot, Px(548), Px(37), Px(7), Px(7));
+            }
+            Label(g, status, 564, 24, 76, 32, 14, accent, true);
+            using (var card = Round(new Rectangle(Px(24), Px(80), Px(620), Px(276)), Px(21)))
+            using (var pen = new Pen(Line, dpi))
+            {
+                g.FillPath(Brushes.White, card);
+                g.DrawPath(pen, card);
+            }
+            if (qr != null) DrawPairing(g);
+            else DrawSession(g);
+
+            if (!choose.Visible)
+            {
+                Label(g, "\uE701", 32, 366, 25, 35, 16, Muted, false, "Segoe MDL2 Assets");
+                Label(g, offline ? "未连接局域网" : server.Address.Name, 57, 366, 217, 35, 13, Muted);
+            }
+            Label(g, "画面传输未加密，请仅在可信局域网使用", 278, 366, 355, 35, 13, Muted, false, "Microsoft YaHei UI", true);
+        }
+
+        private void DrawPairing(Graphics g)
+        {
+            g.DrawImageUnscaled(qr, Px(158) - qr.Width / 2, Px(218) - qr.Height / 2);
+            using (var pen = new Pen(Line, dpi)) g.DrawLine(pen, Px(289), Px(113), Px(289), Px(323));
+            Label(g, "用手机扫码连接", 321, 106, 291, 36, 23, Ink, true);
+            Label(g, "连接同一局域网，也可手动输入以下信息", 322, 143, 306, 24, 14, Muted);
+            Label(g, "浏览器地址", 322, 174, 278, 22, 13, Muted);
+            Label(g, server.Url, 322, 195, 252, 30, server.Url.Length > 25 ? 16 : 18, Ink, true, "Segoe UI");
+            using (var pen = new Pen(Line, dpi)) g.DrawLine(pen, Px(322), Px(238), Px(609), Px(238));
+            Label(g, "临时配对码", 322, 251, 272, 22, 13, Muted);
+            string pin = code.Substring(code.Length - 6);
+            for (int i = 0; i < 6; i++)
+                Label(g, pin[i].ToString(), 322 + 26 * i + (i >= 3 ? 12 : 0), 268, 30, 46, 35, Teal, true, "Consolas");
+        }
+
+        private void DrawSession(Graphics g)
+        {
+            bool sharing = phase == Phase.Approved, pending = phase == Phase.Pending;
+            using (var circle = new SolidBrush(Mint)) g.FillEllipse(circle, Px(72), Px(147), Px(137), Px(137));
+            Label(g, sharing ? "\uE7F4" : pending ? "\uE8EA" : "\uE701", 109, 171, 80, 88, 62, Teal, false, "Segoe MDL2 Assets");
+            string title = sharing ? "正在共享完整桌面" : pending ? "允许查看完整桌面吗？" :
+                viewer != null ? "正在断开…" : locked ? "电脑已锁定" : "等待局域网连接";
+            Label(g, title, 252, 121, 378, 39, 23, Ink, true);
+            if (viewer != null)
+            {
+                Label(g, viewer.Device + "   ·   " + viewer.Address, 253, 166, 370, 26, 17, Teal, true, "Segoe UI");
+                Label(g, "对方可查看所有显示器的画面，无法操作电脑。", 253, 201, 378, 24, 14, Ink);
+                Label(g, info, 253, 225, 370, 24, 14, Muted);
+            }
+            else Label(g, problem ?? "正在检测可用网络…", 253, 174, 374, 32, 15, Muted);
+        }
+
+        private sealed class RoundedButton : Button
+        {
+            private bool hover;
+            protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hover = true; Invalidate(); }
+            protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hover = false; Invalidate(); }
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                var g = e.Graphics;
+                var rect = ClientRectangle;
+                float factor = g.DpiX / 96f;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.Clear(Top > Parent.Height * .85 ? Parent.BackColor : Color.White);
+                using (var shape = Round(rect, (int)(factor * 9)))
+                using (var fill = new SolidBrush(BackColor))
+                using (var shade = new SolidBrush(Color.FromArgb(hover ? 22 : 0, Teal)))
+                {
+                    g.FillPath(fill, shape);
+                    g.FillPath(shade, shape);
+                }
+                using (var f = new Font(Font.FontFamily, Font.Size * factor, Font.Style, GraphicsUnit.Pixel))
+                    TextRenderer.DrawText(g, Text, f, rect, ForeColor, TextFormatFlags.HorizontalCenter |
+                        TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+                if (Focused && ShowFocusCues)
+                    ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(rect, -5, -5));
+            }
+        }
+    }
+}
