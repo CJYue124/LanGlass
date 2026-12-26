@@ -6,7 +6,7 @@ using System.Security.Cryptography;
 namespace LanGlass
 {
     internal enum Phase { Pending, Approved, Denied, Ended }
-    internal enum Purpose { View, Control, Files }
+    internal enum Purpose { View, Control, Files, Cast, CastControl }
 
     internal sealed class Viewer : IDisposable
     {
@@ -17,7 +17,9 @@ namespace LanGlass
         public volatile int Width, Height, Fps;
         public Purpose Purpose;
         public readonly FileLink Files = new FileLink();
+        public readonly PhoneScreen Phone = new PhoneScreen();
         public bool HasDesktop { get { return Purpose == Purpose.View || Purpose == Purpose.Control; } }
+        public bool IsCast { get { return Purpose == Purpose.Cast || Purpose == Purpose.CastControl; } }
         public volatile bool ControlEnabled, ControlRequested;
         private readonly object inputLock = new object();
         private readonly Stopwatch controlWait = new Stopwatch();
@@ -67,7 +69,7 @@ namespace LanGlass
             }
         }
 
-        public void Dispose() { State = Phase.Ended; Grant(false); Files.Dispose(); }
+        public void Dispose() { State = Phase.Ended; Grant(false); Files.Dispose(); Phone.Dispose(); }
     }
 
     internal sealed class Pairing
@@ -126,6 +128,8 @@ namespace LanGlass
                 if (request == expected || request == expected + " view") peer.Purpose = Purpose.View;
                 else if (request == expected + " control") peer.Purpose = Purpose.Control;
                 else if (request == expected + " files") peer.Purpose = Purpose.Files;
+                else if (request == expected + " cast") peer.Purpose = Purpose.Cast;
+                else if (request == expected + " cast-control") peer.Purpose = Purpose.CastControl;
                 else { failures++; return "invalid"; }
                 peer.Waiting.Start();
                 active = peer;
@@ -142,7 +146,11 @@ namespace LanGlass
                 if (peer == null || active != peer) return;
                 if (decision == Phase.Ended) { peer.Dispose(); return; }
                 if (peer.State != Phase.Pending || peer.Waiting.Elapsed.TotalSeconds >= RequestSeconds) return;
-                if (decision == Phase.Approved) peer.Sharing.Start();
+                if (decision == Phase.Approved)
+                {
+                    peer.Sharing.Start();
+                    peer.Phone.Interactive = !viewOnly && peer.Purpose == Purpose.CastControl;
+                }
                 peer.State = decision;
                 if (decision == Phase.Approved && !viewOnly && peer.Purpose == Purpose.Control)
                     peer.Grant(true);
@@ -177,6 +185,38 @@ namespace LanGlass
                     Renew();
                 }
             }
+        }
+
+        private static void RunPhone(ViewSocket socket, Viewer peer)
+        {
+            var screen = peer.Phone;
+            socket.Text(screen.Interactive ? "cast-ready control" : "cast-ready view");
+            var timer = Stopwatch.StartNew();
+            long lastData = 0, ping = 3000;
+            while (peer.State == Phase.Approved)
+            {
+                long now = timer.ElapsedMilliseconds;
+                if (now - lastData > 12000) break;
+                if (now >= ping) { socket.Text("ping"); ping = now + 3000; }
+                string action = screen.Pending();
+                if (action != null && screen.Interactive) socket.Text(action);
+                if (!socket.Readable(action == null ? 20000 : 0)) continue;
+                ArraySegment<byte> bytes;
+                string message = socket.Receive(PhoneScreen.MaxFrame, out bytes);
+                lastData = timer.ElapsedMilliseconds;
+                if (message == null)
+                {
+                    screen.Receive(bytes);
+                    if (screen.Status == "等待手机画面…") screen.Status = "";
+                    socket.Text("ack");
+                }
+                else if (message == "bye") return;
+                else if (message == "revoke") screen.Revoke();
+                else if (message == "blocked") screen.Status = "手机已阻止此操作，请在手机上确认";
+                else if (message == "ok") screen.Status = "";
+                else if (message != "pong" && message != "") return;
+            }
+            socket.Text("ended");
         }
 
         private static void Run(ViewSocket socket, Viewer peer)
@@ -216,6 +256,7 @@ namespace LanGlass
                     }
                     if (phase == Phase.Approved)
                     {
+                        if (peer.IsCast) { RunPhone(socket, peer); return; }
                         peer.CheckInput();
                         if (!approved)
                         {

@@ -86,6 +86,7 @@ h1 { font-size: 25px; }
 #connect, #cancel { width: 100%; min-height: 50px; }
 #connect { margin-top: 14px; background: var(--accent); color: white; }
 #connect:disabled { background: #d9e8e8; color: #557073; cursor: default; }
+#openApp { margin-top:12px; padding:3px 6px; font-size:13px; color:var(--accent); background:transparent; }
 #cancel { background: #eaf4f4; color: #135c5e; }
 footer { color: #647781; font-size: 13px; margin-top: 22px; }
 @media (max-height: 460px) {
@@ -200,6 +201,7 @@ footer { color: #647781; font-size: 13px; margin-top: 22px; }
   #modes { margin-top:9px; }
   #modes button { display:flex; align-items:center; justify-content:center; padding:8px 2px; }
   #connect { margin-top:10px; min-height:42px; }
+  #openApp { margin-top:5px; }
   #tools button { flex-direction:row; gap:5px; padding:0 14px; min-height:40px; font-size:13px; }
   #tools { bottom:calc(5px + env(safe-area-inset-bottom)); }
   #keys { display:flex; }

@@ -278,6 +278,14 @@ function connect(pin) {
 }
 
 byId('host').textContent = location.host;
+if (/Android/i.test(navigator.userAgent) && !window.LanGlassSave) {
+  byId('openApp').hidden = false;
+  byId('openApp').onclick = () => {
+    if (!/^\d{6}$/.test(code.value)) { code.focus(); return; }
+    const query = 'host=' + encodeURIComponent(location.host) + '&code=' + code.value;
+    location.href = 'intent://connect?' + query + '#Intent;scheme=langlass;package=io.github.cjyue124.langlass;end';
+  };
+}
 code.oninput = () => {
   code.value = code.value.replace(/\D/g, '').slice(0, 6);
   byId('connect').disabled = code.value.length !== 6;

@@ -1,0 +1,15 @@
+<resources>
+  <string name="title">局域网投屏</string>
+  <string name="touch">局域网投屏 · 手机控制</string>
+  <string name="touch_details">仅在你主动投屏并勾选允许控制后，接收已配对电脑的点按、滑动、返回和替换输入框文字操作。替换文字需要定位当前非密码输入框。不会记录按键或上传界面节点。可在投屏通知中停止，随时在此关闭服务。</string>
+  <style name="AppTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+    <item name="android:fontFamily">sans</item>
+    <item name="android:colorAccent">#007E76</item>
+    <item name="android:colorPrimary">#007E76</item>
+    <item name="android:statusBarColor">#EFF7F6</item>
+    <item name="android:navigationBarColor">#EFF7F6</item>
+    <item name="android:windowLightStatusBar">true</item>
+    <item name="android:windowLightNavigationBar">true</item>
+    <item name="android:windowBackground">#EFF7F6</item>
+  </style>
+</resources>

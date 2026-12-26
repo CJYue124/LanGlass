@@ -1,7 +1,14 @@
 .work/
+/.signing/
 dist/
 __pycache__/
 .vs/
 *.user
 *.log
 Thumbs.db
+*.p12
+*.jks
+*.keystore
+*.dpapi
+*.apk
+local.properties

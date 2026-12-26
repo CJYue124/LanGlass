@@ -24,6 +24,7 @@ namespace LanGlass
         private readonly Button sendFiles, receiveFile, cancelFile;
         private FileLink.Job job;
         private bool choosingFile;
+        private PhoneWindow phoneWindow;
         private bool hotkey;
         private bool requesting, controlling;
         private readonly float dpi;
@@ -254,7 +255,8 @@ namespace LanGlass
             bool asks = current != null && current.ControlRequested;
             bool controls = current != null && current.ControlEnabled;
             bool filesOnly = current != null && current.Purpose == Purpose.Files;
-            var nextJob = state == Phase.Approved ? current.Files.Status() : null;
+            bool isCast = current != null && current.IsCast;
+            var nextJob = state == Phase.Approved && !isCast ? current.Files.Status() : null;
             bool transfer = nextJob != null && nextJob.Id != null;
             bool incoming = transfer && nextJob.Incoming && !nextJob.Accepted;
             bool newFile = incoming && (job == null || job.Id != nextJob.Id);
@@ -264,7 +266,7 @@ namespace LanGlass
                 detail = "请核对设备，" + Math.Max(0, Pairing.RequestSeconds - (int)current.Waiting.Elapsed.TotalSeconds) + " 秒后请求失效";
             if (state == Phase.Approved)
                 detail = current.Sharing.Elapsed.ToString(@"hh\:mm\:ss") +
-                    (filesOnly ? "" : current.Height > 0 ? "     " + current.Width + " × " + current.Height +
+                    (filesOnly || isCast ? "" : current.Height > 0 ? "     " + current.Width + " × " + current.Height +
                         (current.Fps > 0 ? "     " + current.Fps + " FPS" : "") : "     正在采集桌面…");
             if (nextJob != null && (filesOnly || transfer || nextJob.Summary != "请选择文件，或等待对方发送。"))
                 detail = !transfer ? nextJob.Summary :
@@ -275,6 +277,11 @@ namespace LanGlass
                 controlling != controls || requesting != asks || newFile ||
                 (job != null && nextJob != null && (job.Id != nextJob.Id || job.Progress != nextJob.Progress));
             bool request = (viewer != current && state == Phase.Pending) || (asks && !requesting);
+            if (viewer != current && phoneWindow != null)
+            {
+                if (!phoneWindow.IsDisposed) phoneWindow.Close();
+                phoneWindow = null;
+            }
             viewer = current;
             job = nextJob;
             requesting = asks;
@@ -302,14 +309,20 @@ namespace LanGlass
             copy.Visible = refresh.Visible = code != null;
             bool controlRequest = state == Phase.Pending && current.Purpose == Purpose.Control;
             allow.Visible = deny.Visible = state == Phase.Pending || asks;
-            allow.Text = allow.AccessibleName = filesOnly ? "允许传文件" : controlRequest || asks ? "允许控制" : "允许查看";
-            viewOnly.Visible = controlRequest;
+            allow.Text = allow.AccessibleName = isCast ? (current.Purpose == Purpose.CastControl ? "接收并控制" : "接收投屏") :
+                filesOnly ? "允许传文件" : controlRequest || asks ? "允许控制" : "允许查看";
+            viewOnly.Visible = controlRequest || (isCast && state == Phase.Pending && current.Purpose == Purpose.CastControl);
             end.Visible = state == Phase.Approved && !asks;
-            end.Text = end.AccessibleName = filesOnly ? "断开" : "结束共享";
+            end.Text = end.AccessibleName = filesOnly || isCast ? "断开" : "结束共享";
             revoke.Visible = state == Phase.Approved && controls && !incoming;
-            sendFiles.Visible = state == Phase.Approved && !transfer && !asks;
+            sendFiles.Visible = state == Phase.Approved && !isCast && !transfer && !asks;
             receiveFile.Visible = incoming && !asks;
             cancelFile.Visible = transfer && !asks;
+            if (isCast && state == Phase.Approved && phoneWindow == null)
+            {
+                phoneWindow = new PhoneWindow(current);
+                phoneWindow.Show(this);
+            }
             retry.Visible = server == null && !locked;
             choose.Visible = server != null && networks.Count > 1 && current == null;
             if (choose.Visible) choose.Text = server.Address.Name + "  ˅";
@@ -369,6 +382,7 @@ namespace LanGlass
             bool offline = server == null;
             string status = offline ? "未连接" : phase == Phase.Pending || requesting ? "等待确认" : controlling ? "控制中" :
                 phase == Phase.Approved && viewer.Purpose == Purpose.Files ? "仅传文件" :
+                phase == Phase.Approved && viewer.IsCast ? "接收投屏" :
                 phase == Phase.Approved ? "正在共享" : phase != null ? "断开中" : "等待连接";
             Color accent = offline ? Muted : controlling ? Red : phase == Phase.Pending || requesting ? Color.FromArgb(167, 98, 0) : Teal;
             using (var pill = Round(new Rectangle(Px(533), Px(25), Px(108), Px(31)), Px(15)))
@@ -394,7 +408,7 @@ namespace LanGlass
                 Label(g, "\uE701", 32, 366, 25, 35, 16, Muted, false, "Segoe MDL2 Assets");
                 Label(g, offline ? "未连接局域网" : server.Address.Name, 57, 366, 217, 35, 13, Muted);
             }
-            Label(g, "画面传输未加密，请仅在可信局域网使用", 278, 366, 355, 35, 13, Muted, false, "Microsoft YaHei UI", true);
+            Label(g, "传输未加密，请仅在可信局域网使用", 278, 366, 355, 35, 13, Muted, false, "Microsoft YaHei UI", true);
         }
 
         private void DrawPairing(Graphics g)
@@ -417,10 +431,14 @@ namespace LanGlass
             bool sharing = phase == Phase.Approved, pending = phase == Phase.Pending;
             bool askControl = requesting || (pending && viewer.Purpose == Purpose.Control);
             bool filesOnly = viewer != null && viewer.Purpose == Purpose.Files;
+            bool cast = viewer != null && viewer.IsCast;
             bool transfer = job != null && job.Id != null && !askControl;
             using (var circle = new SolidBrush(Mint)) g.FillEllipse(circle, Px(72), Px(147), Px(137), Px(137));
-            Label(g, sharing ? "\uE7F4" : pending ? "\uE8EA" : "\uE701", 109, 171, 80, 88, 62, Teal, false, "Segoe MDL2 Assets");
-            string title = askControl ? "允许对方操作电脑吗？" : filesOnly && pending ? "允许互传文件吗？" :
+            string symbol = transfer || filesOnly ? "\uE8B7" : cast ? "\uE8EA" :
+                sharing ? "\uE7F4" : pending ? "\uE8EA" : "\uE701";
+            Label(g, symbol, 109, 171, 80, 88, 62, Teal, false, "Segoe MDL2 Assets");
+            string title = cast ? (pending ? "接收手机画面吗？" : "正在查看手机画面") :
+                askControl ? "允许对方操作电脑吗？" : filesOnly && pending ? "允许互传文件吗？" :
                 transfer ? job.Incoming ? "来自手机的文件" : "发送到手机" :
                 filesOnly ? "文件传输" : controlling ? "对方正在控制电脑" :
                 sharing ? "正在共享完整桌面" : pending ? "允许查看完整桌面吗？" :
@@ -429,7 +447,9 @@ namespace LanGlass
             if (viewer != null)
             {
                 Label(g, viewer.Device + "   ·   " + viewer.Address, 253, 166, 370, 26, 17, Teal, true, "Segoe UI");
-                string note = askControl ? "对方将看到完整桌面，并可使用鼠标和键盘。" :
+                string note = cast ? ((pending ? viewer.Purpose == Purpose.CastControl : viewer.Phone.Interactive) ?
+                    "手机请求投屏，并允许电脑发送触控操作。" : "仅接收手机画面，不共享电脑桌面。") :
+                    askControl ? "对方将看到完整桌面，并可使用鼠标和键盘。" :
                     transfer ? job.Name : filesOnly ? "不共享屏幕。每份文件由接收方确认保存。" :
                     controlling ? (hotkey ? "按 Ctrl + Alt + F9 可立即断开。" : "点击停止控制可切换为仅观看。") :
                     "对方可查看所有显示器的画面，无法操作电脑。";

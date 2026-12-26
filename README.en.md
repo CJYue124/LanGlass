@@ -2,14 +2,14 @@
 
 [简体中文](README.md) · English
 
-View and control a Windows desktop from your phone's browser, or transfer files without sharing your screen. Both devices need to be on the same LAN. No account is required.
+Control a Windows desktop or transfer files from your phone's browser over a local network. The Android app also lets you mirror and control your phone from the PC.
 
-**[Download for Windows](https://github.com/CJYue124/LanGlass/releases/latest)** · Windows 10 / 11 x64
+**[Download](https://github.com/CJYue124/LanGlass/releases/latest)** · Windows 10 / 11 x64 · Android 8+
 
 1. Extract the portable ZIP and run `LanGlass.exe`, or install the MSI.
 2. Scan the QR code on your phone. Choose control (控制电脑), view only (仅观看) or file transfer (传文件).
-3. Approve the request on the PC. Either device can disconnect, and the PC can revoke control while sharing continues.
+3. Approve the request on the PC. To share in the other direction, choose 把手机投到电脑 in the Android app and approve screen sharing on the phone.
 
-> Use a trusted LAN. Traffic is unencrypted, and sharing includes all monitors.
+> Use a trusted LAN. Traffic is unencrypted, and sharing includes the entire screen. Either device can disconnect.
 
-[User guide (中文)](docs/guide.md) · [Build and contribute](docs/development.md) · [GPL-3.0](LICENSE)
+[User guide](docs/guide.en.md) · [Build and contribute](docs/development.md) · [GPL-3.0](LICENSE)
