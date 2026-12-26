@@ -123,6 +123,26 @@ class App:
         btn = wait_for(lambda: windows(self.pid, self.hwnd).get(title))
         user.SendMessageW(btn, 0xF5, 0, 0)  # BM_CLICK
 
+    def check_pages(self):
+        # Only exercise our own idle window. Leave user preferences unchanged.
+        style = user.GetWindowLongW(self.hwnd, -16)
+        assert style & 0x40000 and style & 0x10000, 'Resize or maximize missing'
+        self.click('设置')
+        self.click('连接与权限')
+        assert {'保存', '允许发现', '允许控制请求'} <= windows(self.pid, self.hwnd).keys()
+        self.click('画面与文件')
+        self.click('接收位置')
+        assert '更改位置' in windows(self.pid, self.hwnd)
+        self.click('查看配对码')
+        assert self.qr() == self.url
+        user.ShowWindow(self.hwnd, 6)
+        wait_for(lambda: user.IsIconic(self.hwnd))
+        duplicate = subprocess.run(self.process.args, cwd=WORK, timeout=6)
+        assert duplicate.returncode == 0 and self.process.poll() is None
+        wait_for(lambda: not user.IsIconic(self.hwnd))
+        assert self.qr() == self.url
+        print('Resizable window, settings, files and single-instance session reuse OK')
+
     def close(self):
         if self.hwnd:
             user.PostMessageW(self.hwnd, 0x10, 0, 0)
@@ -140,4 +160,5 @@ if __name__ == '__main__':
         time.sleep(.3)
         snapshot(app.hwnd).save(WORK / "window.png")
         app.verify_tls()
+        app.check_pages()
         print("Desktop QR OK")

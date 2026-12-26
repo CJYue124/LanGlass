@@ -80,7 +80,10 @@ namespace LanGlass
             });
             receiveFile = Make("保存到…", SaveIncoming);
             retry = Make("重新检测", delegate { Connect(null); });
-            jump = Make("连接设置", delegate { picture = false; Navigate(Page.Settings); });
+            jump = Make("查看配对码", delegate {
+                picture = false;
+                Navigate(server == null ? Page.Settings : Page.Home);
+            });
             directory = Make("更改位置", delegate { PickFolder(); });
             clearFolder = Make("重置", delegate { prefs.Folder = ""; SaveSettings(); });
             general = Make("连接与权限", delegate { picture = false; Arrange(); });
@@ -324,7 +327,10 @@ namespace LanGlass
                     if (prefs.Folder.Length > 0)
                         ButtonAt(clearFolder,right-198,rowTop+rowHeight/2-18,63,36,Background,Muted,Snow);
                     if (phase != Phase.Approved)
-                        ButtonAt(jump,x,y,112,40,Mint,Teal,Snow);
+                    {
+                        jump.Text = jump.AccessibleName = server == null ? "连接设置" : "查看配对码";
+                        ButtonAt(jump,x,y,120,40,Mint,Teal,Snow);
+                    }
                 }
                 if (phase == Phase.Pending || requesting)
                 {

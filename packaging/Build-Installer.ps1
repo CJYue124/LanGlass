@@ -4,7 +4,7 @@ if (-not $Dist) { $Dist = Join-Path $PSScriptRoot '..\dist' }
 
 # Run with Windows PowerShell 5.1. Both makecab and Windows Installer ship with Windows.
 $ErrorActionPreference = 'Stop'
-$productCode = '{2CE175CF-EC57-452D-99F0-0DB1A68A2F04}'
+$productCode = '{67C35772-6C12-4502-8FF8-24C6532F6627}'
 $upgradeCode = '{96D445B5-ACA4-4511-A433-4A507457EB4A}'
 $componentCode = '{5CD716C5-C94A-4FEE-85E9-D747BDDE75B9}'
 $app = Get-Item -LiteralPath (Join-Path $Dist 'LanGlass.exe')
@@ -139,7 +139,7 @@ try {
     New-MsiTable Icon '`Name` CHAR(72) NOT NULL, `Data` OBJECT NOT NULL PRIMARY KEY `Name`'
     Add-MsiRow Icon @('LanGlass.ico', (Get-Item -LiteralPath $iconPath))
     New-MsiTable Shortcut '`Shortcut` CHAR(72) NOT NULL, `Directory_` CHAR(72) NOT NULL, `Name` CHAR(128) NOT NULL LOCALIZABLE, `Component_` CHAR(72) NOT NULL, `Target` CHAR(72) NOT NULL, `Arguments` CHAR(255), `Description` CHAR(255) LOCALIZABLE, `Hotkey` SHORT, `Icon_` CHAR(72), `IconIndex` SHORT, `ShowCmd` SHORT, `WkDir` CHAR(72) PRIMARY KEY `Shortcut`'
-    Add-MsiRow Shortcut @('StartMenu', 'ProgramMenuFolder', 'LanGlass|局域网投屏', 'Application', '[#LanGlass.exe]', $null, '用手机查看 Windows 桌面', $null, $null, $null, 1, 'INSTALLFOLDER')
+    Add-MsiRow Shortcut @('StartMenu', 'ProgramMenuFolder', 'LanGlass|局域网投屏', 'Application', '[#LanGlass.exe]', $null, '连接 Android 和 Windows，双向投屏或传输文件', $null, $null, $null, 1, 'INSTALLFOLDER')
 
     New-MsiTable InstallExecuteSequence '`Action` CHAR(72) NOT NULL, `Condition` CHAR(255), `Sequence` SHORT PRIMARY KEY `Action`'
     $sequence = @(

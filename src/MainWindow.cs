@@ -78,6 +78,11 @@ namespace LanGlass
             };
             timer.Tick += delegate
             {
+                if (Program.RequestedActivation())
+                {
+                    if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+                    Activate();
+                }
                 if (!locked && (server == null || server.Failed) && ++retryTicks >= 28) Connect(null);
                 else UpdateState();
             };

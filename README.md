@@ -2,14 +2,12 @@
 
 简体中文 · [English](README.en.md)
 
-用手机浏览器操作 Windows 桌面，或与电脑互传文件。装上 Android 版，还能把手机画面投到电脑上，用电脑的鼠标和键盘操作手机。
+在同一局域网内用手机操作 Windows，或把 Android 画面投到电脑。两端都能收发文件，设备之间直接连接。
 
-**[下载安装包](https://github.com/CJYue124/LanGlass/releases/latest)** · Windows 10 / 11 x64 · Android 8+
+**[下载 Windows 安装包和 Android App](https://github.com/CJYue124/LanGlass/releases/latest)** · Windows 10 / 11 x64 · Android 8+
 
-1. 解压便携版并运行 `LanGlass.exe`，或双击 MSI 安装。
-2. 手机连入同一局域网，扫码后选择「控制电脑」「仅观看」或「传文件」。
-3. 在电脑上确认请求。要反向连接，请在 Android 版点「把手机投到电脑」并确认系统授权。
-
-> 连接使用 TLS 加密。首次连接请[核对电脑证书](docs/guide.md#核对电脑证书)。投屏会共享完整画面。
+1. 在电脑上安装 MSI，从开始菜单打开「局域网投屏」。在手机上安装 APK。
+2. 在 App 的「附近的电脑」选择设备，输入电脑上的 6 位配对码，选择控制、观看、传文件或手机投屏。
+3. 首次连接请[核对证书指纹](docs/guide.md#核对电脑证书)，再在电脑上确认本次请求。
 
 [使用指南](docs/guide.md) · [构建与贡献](docs/development.md) · [GPL-3.0](LICENSE)

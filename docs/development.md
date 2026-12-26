@@ -3,16 +3,16 @@
 Use 64-bit Windows 10 or 11 and .NET Framework 4.8. For accelerated capture install the Visual Studio C++ x64 build tools and Windows SDK (including fxc). Run this command from the project root in Windows PowerShell.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -InstallerOnly
 ```
 
-Add `-PortableOnly` to skip the MSI. For a build without the C++ tools add `-Basic`. It uses the built-in GDI fallback. The normal archive includes `LanGlass.Video.dll`, built from [the native sources](../native) with the C++ runtime linked statically. Keep it beside the EXE. The first build downloads [QRCoder 1.10.0](https://www.nuget.org/packages/QRCoder/1.10.0) from NuGet and checks the pinned SHA-256. The build caches tools in `.work` and writes distribution files to `dist`. The app embeds the browser assets and has no runtime dependency on NuGet.
+The Windows release uses the MSI. For a build without the C++ tools add `-Basic` to use the GDI fallback. The normal installer includes `LanGlass.Video.dll`, built from [the native sources](../native) with the C++ runtime linked statically. Omit `-InstallerOnly` if you also need a ZIP for local testing. Keep the video DLL beside the EXE. The first build downloads [QRCoder 1.10.0](https://www.nuget.org/packages/QRCoder/1.10.0) from NuGet and checks the pinned SHA-256. The build caches tools in `.work` and writes distribution files to `dist`. The app embeds the browser assets and has no runtime dependency on NuGet.
 
 ## Where to start
 
 - [Windows host](../src) contains desktop capture, pairing, TLS, and input logic. The per-address certificate is protected by Windows DPAPI under the current user's local application data folder. Never publish the certificate store.
-- [Web client](../web) uses plain HTML, CSS and JavaScript.
-- [Android app](../android) shares those web assets and adds Android screen projection.
+- [Android app](../android) has native screens for device discovery, settings, pairing and phone projection. The viewer loads the [bundled display and file UI](../web) from its APK. Only the native socket can reach the verified PC.
+- [Discovery](../src/Discovery.cs) replies to a versioned UDP request on port 47331. Only the address and port travel in the reply. Availability, the device name and control policy are fetched from `/device` over HTTPS. These hints never grant access.
 - [Test instructions](../tests/README.md) cover local and device checks.
 
 ## Android build
@@ -27,7 +27,7 @@ The first build downloads Java-WebSocket and SLF4J from Maven Central and verifi
 
 ## Open tasks
 
-- Test touch handling and orientation changes on Android Chrome and iPhone Safari.
+- Check discovery on physical Wi-Fi, especially on routers with broadcast filtering.
 - Verify pointer coordinates when secondary displays are above or to the left of the primary display.
 - Compare capture speed and small text readability at high resolutions.
 

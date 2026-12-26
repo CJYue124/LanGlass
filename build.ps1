@@ -1,5 +1,6 @@
 [CmdletBinding()]
-param([switch] $PortableOnly, [switch] $Basic)
+param([switch] $PortableOnly, [switch] $Basic, [switch] $InstallerOnly)
+if ($PortableOnly -and $InstallerOnly) { throw 'Choose either -InstallerOnly or -PortableOnly' }
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $work = New-Item -ItemType Directory -Force -Path .work
@@ -45,8 +46,11 @@ $version = ([version](Get-Item -LiteralPath dist/LanGlass.exe).VersionInfo.FileV
 $portable = "dist/LanGlass-$version-Portable.zip"
 $files = @('dist/LanGlass.exe','dist/QRCoder.LICENSE.txt','dist/LICENSE.txt')
 if (-not $Basic) { $files += 'dist/LanGlass.Video.dll' }
-Compress-Archive -LiteralPath $files -DestinationPath $portable -Force
-$packages = @($portable)
+$packages = @()
+if (-not $InstallerOnly) {
+    Compress-Archive -LiteralPath $files -DestinationPath $portable -Force
+    $packages += $portable
+}
 if (-not $PortableOnly) {
     $options = @()
     if ($Basic) { $options += '-Basic' }
