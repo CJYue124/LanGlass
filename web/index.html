@@ -16,6 +16,7 @@
     <symbol id="i-control" viewBox="0 0 24 24"><path d="m4 3 16 10-8 1-4 7zM14 15l5 6"/></symbol>
     <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12q10-16 20 0-10 16-20 0z"/><circle cx="12" cy="12" r="3"/></symbol>
     <symbol id="i-fit" viewBox="0 0 24 24"><path d="M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5"/><rect x="7" y="8" width="10" height="8" rx="1"/></symbol>
+    <symbol id="i-quality" viewBox="0 0 24 24"><path d="M3 7h8m4 0h6M3 17h2m5 0h11"/><circle cx="13" cy="7" r="2.5"/><circle cx="7.5" cy="17" r="2.5"/></symbol>
     <symbol id="i-end" viewBox="0 0 24 24"><path d="M12 3v9M6.5 5.5a9 9 0 1 0 11 0"/></symbol>
     <symbol id="i-file" viewBox="0 0 24 24"><path d="M3 19V5h7l2 3h9v11zM8 13h8m-3-3 3 3-3 3"/></symbol>
     <symbol id="i-key" viewBox="0 0 24 24"><rect x="1.5" y="5" width="21" height="14" rx="2"/><path d="M5 9h.2m3 0h.2m3.4 0h.2m3.2 0h.2m3 0h.2M5 12h.2m3 0h.2m3.4 0h.2m3.2 0h.2m3 0h.2M8 15h8"/></symbol>
@@ -53,12 +54,22 @@
     </div>
     <button id="handle" type="button" aria-label="显示工具栏" hidden><span></span></button>
     <div id="tools" role="toolbar" aria-label="会话工具">
-      <button type="button" id="fit"><svg><use href="#i-fit"/></svg>适应屏幕</button>
+      <button type="button" id="fit" aria-label="适应屏幕"><svg><use href="#i-fit"/></svg>适应</button>
+      <button type="button" id="quality"><svg><use href="#i-quality"/></svg>画质</button>
       <button type="button" id="control"><svg><use href="#i-control"/></svg><span>申请控制</span></button>
       <button type="button" id="keyboard" hidden><svg><use href="#i-key"/></svg>键盘</button>
       <button type="button" id="fileButton"><svg><use href="#i-file"/></svg>文件</button>
       <button type="button" id="disconnect"><svg><use href="#i-end"/></svg>断开</button>
     </div>
+    <section id="settings" class="sheet" aria-label="画质设置" hidden>
+      <div class="row"><strong>画质</strong><button id="closeSettings" class="close" aria-label="关闭画质设置"><svg><use href="#i-close"/></svg></button></div>
+      <div id="qualities">
+        <button data-quality="native" aria-pressed="true">高清<small>文字优先</small></button>
+        <button data-quality="clear" aria-pressed="false">均衡<small>适合日常</small></button>
+        <button data-quality="smooth" aria-pressed="false">流畅<small>节省带宽</small></button>
+      </div>
+      <p id="qualityInfo"></p>
+    </section>
     <section id="typing" class="sheet" aria-label="输入到电脑" hidden>
       <div class="row"><strong>输入到电脑</strong>
         <button class="close" id="closeTyping" type="button" aria-label="关闭键盘"><svg><use href="#i-close"/></svg></button>
@@ -70,8 +81,16 @@
       <div id="keys">
         <button data-key="backspace">退格</button><button data-key="enter">回车</button>
         <button data-key="space">空格</button><button data-key="tab">Tab</button>
-        <button data-key="escape">Esc</button><button data-key="left">←</button>
+        <button data-key="escape">Esc</button><button data-key="delete">Del</button><button data-key="left">←</button>
         <button data-key="up">↑</button><button data-key="down">↓</button><button data-key="right">→</button>
+      </div>
+      <div id="shortcuts" aria-label="常用快捷键">
+        <button data-key="select">全选</button><button data-key="copy">复制</button>
+        <button data-key="paste">粘贴</button><button data-key="cut">剪切</button>
+        <button data-key="undo">撤销</button><button data-key="redo">重做</button>
+        <button data-key="save">保存</button><button data-key="find">查找</button>
+        <button data-key="switch">切换窗口</button><button data-key="back">后退</button>
+        <button data-key="forward">前进</button><button data-key="previous">Shift+Tab</button>
       </div>
     </section>
     <section id="files" class="sheet" aria-label="文件传输" hidden>

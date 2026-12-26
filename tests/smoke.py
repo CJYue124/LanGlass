@@ -146,10 +146,9 @@ def run(p, engine, exe):
         app.click('允许查看')
         wait_for(lambda: page.evaluate("metrics.frames > 0"), poll=.005)
         print("Confirmed to first canvas frame %.0f ms" % ((time.perf_counter()-start)*1000))
-        if BRIEF:
-            latency(page)
-        else:
-            page.wait_for_timeout(2800)
+        # A motionless desktop deliberately sends no duplicate frames.
+        # Change the marker on every run instead of requiring idle frame traffic.
+        latency(page)
         metrics = page.evaluate('metrics')
         assert metrics['frames'] >= 2, (metrics, page.locator('#status').inner_text(), errors)
         fps = (metrics['frames']-1)*1000/(metrics['last']-metrics['start'])
@@ -160,9 +159,8 @@ def run(p, engine, exe):
             assert metrics['frames'] >= 6 and not errors
             browser.close()
             return
-        assert metrics['frames'] >= 10
+        assert metrics['frames'] >= 8
         snapshot(app.hwnd).save(WORK / 'sharing.png')
-        latency(page)
         if engine == 'chrome':
             pinch(page)
         page.set_viewport_size(LANDSCAPE)
@@ -203,7 +201,7 @@ def run(p, engine, exe):
             wait_for(lambda: page.evaluate("events.includes('pending')"))
             app.click('允许查看')
             wait_for(lambda: page.evaluate("events.includes('ended')"), seconds=13.5)
-            assert page.evaluate("events.filter(x=>x==='frame').length") == 2
+            assert 1 <= page.evaluate("events.filter(x=>x==='frame').length") <= 2
             app.qr(newer)
             print("Silent peer timeout and two-frame backpressure OK")
         assert not errors, errors

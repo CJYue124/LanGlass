@@ -1,5 +1,6 @@
 using System;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
@@ -21,6 +22,11 @@ namespace LanGlass
         private readonly EncoderParameters options = new EncoderParameters(1);
         private Bitmap frame;
         private Graphics graphics;
+        private readonly Stopwatch lastFull = Stopwatch.StartNew();
+        private int[] previous, row;
+        private int maxWidth = 1920, maxHeight = 1080;
+        private bool fast, refresh = true;
+        public int IdleFrames { get; private set; }
 
         public int Width { get { return frame == null ? 0 : frame.Width; } }
         public int Height { get { return frame == null ? 0 : frame.Height; } }
@@ -30,13 +36,26 @@ namespace LanGlass
             options.Param[0] = new EncoderParameter(Encoder.Quality, 80L);
         }
 
+        public void SetQuality(string setting)
+        {
+            if (setting != "clear" && setting != "smooth" && setting != "native") throw new FormatException();
+            fast = setting == "smooth";
+            maxWidth = fast ? 1280 : setting == "native" ? 2560 : 1920;
+            maxHeight = fast ? 720 : setting == "native" ? 1600 : 1080;
+            options.Param[0].Dispose();
+            options.Param[0] = new EncoderParameter(Encoder.Quality, fast ? 74L : 85L);
+            refresh = true;
+        }
+
+        public void RequestFull() { refresh = true; }
+
         public ArraySegment<byte> Capture()
         {
             // The origin can be negative on a multi-monitor desktop.
             Rectangle area = SystemInformation.VirtualScreen;
             if (area.Width <= 0 || area.Height <= 0)
                 throw new InvalidOperationException("没有可用的桌面。");
-            double scale = Math.Min(1, Math.Min(1920.0 / area.Width, 1080.0 / area.Height));
+            double scale = Math.Min(1, Math.Min((double)maxWidth / area.Width, (double)maxHeight / area.Height));
             int width = Math.Max(1, (int)Math.Round(area.Width * scale));
             int height = Math.Max(1, (int)Math.Round(area.Height * scale));
             if (width != Width || height != Height)
@@ -44,6 +63,9 @@ namespace LanGlass
                 ReleaseFrame();
                 frame = new Bitmap(width, height, PixelFormat.Format32bppRgb);
                 graphics = Graphics.FromImage(frame);
+                previous = new int[width * height];
+                row = new int[width];
+                refresh = true;
             }
 
             IntPtr source = GetDC(IntPtr.Zero);
@@ -55,7 +77,7 @@ namespace LanGlass
                 {
                     if (scale < 1)
                     {
-                        SetStretchBltMode(target, Halftone);
+                        SetStretchBltMode(target, fast ? 3 : Halftone);
                         SetBrushOrgEx(target, 0, 0, IntPtr.Zero);
                     }
                     // Avoid CAPTUREBLT on the live desktop. It can disturb the local
@@ -69,9 +91,67 @@ namespace LanGlass
             }
             finally { ReleaseDC(IntPtr.Zero, source); }
 
+            return Encode();
+        }
+
+        // Scan the entire desktop. Unchanged areas stay on the browser canvas.
+        // Use a fresh baseline periodically and after every size/quality change.
+        private ArraySegment<byte> Encode()
+        {
+            var full = new Rectangle(0,0,Width,Height);
+            Rectangle dirty = Difference(full, refresh || lastFull.ElapsedMilliseconds >= 12000);
+            if (dirty.IsEmpty) { IdleFrames++; return new ArraySegment<byte>(); }
+            IdleFrames = 0;
             encoded.SetLength(0);
-            frame.Save(encoded, Jpeg, options);
+            if (dirty.Width * dirty.Height >= Width * Height * 0.7)
+            {
+                frame.Save(encoded, Jpeg, options);
+                refresh = false;
+                lastFull.Restart();
+            }
+            else
+            {
+                // 'D' + big-endian x,y + one JPEG. The ordered reliable stream
+                // and per-frame ACK keep updates attached to the correct baseline.
+                encoded.WriteByte((byte)'D');
+                encoded.WriteByte((byte)(dirty.X >> 8)); encoded.WriteByte((byte)dirty.X);
+                encoded.WriteByte((byte)(dirty.Y >> 8)); encoded.WriteByte((byte)dirty.Y);
+                using (var rectangle = frame.Clone(dirty, PixelFormat.Format32bppRgb))
+                    rectangle.Save(encoded, Jpeg, options);
+            }
             return new ArraySegment<byte>(encoded.GetBuffer(), 0, (int)encoded.Length);
+        }
+
+        private Rectangle Difference(Rectangle full, bool reset)
+        {
+            int width = full.Width, height = full.Height;
+            int left=width, top=height, right=-1, bottom=-1;
+            var data = frame.LockBits(full, ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+            try
+            {
+                for (int y=0; y<height; y++)
+                {
+                    int index=y*width;
+                    IntPtr pixels=IntPtr.Add(data.Scan0,y*data.Stride);
+                    if (reset) { Marshal.Copy(pixels,previous,index,width); continue; }
+                    Marshal.Copy(pixels,row,0,width);
+                    int a=0, b=width-1;
+                    while (a<width && row[a]==previous[index+a]) a++;
+                    if (a==width) continue;
+                    while (b>a && row[b]==previous[index+b]) b--;
+                    left=Math.Min(left,a);
+                    right=Math.Max(right,b);
+                    top=Math.Min(top,y);
+                    bottom=y;
+                    Array.Copy(row,a,previous,index+a,b-a+1);
+                }
+            }
+            finally { frame.UnlockBits(data); }
+            if (reset) return full;
+            if (right < 0) return Rectangle.Empty;
+            // Keep JPEG block boundaries stable to avoid fringes along the update edge.
+            return Rectangle.FromLTRB(left & ~15,top & ~15,
+                Math.Min(width,(right+16)&~15),Math.Min(height,(bottom+16)&~15));
         }
 
         private static void DrawCursor(IntPtr target, Rectangle area, double scale)
@@ -103,6 +183,7 @@ namespace LanGlass
             if (frame != null) frame.Dispose();
             graphics = null;
             frame = null;
+            previous = row = null;
         }
 
         public void Dispose()

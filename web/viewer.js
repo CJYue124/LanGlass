@@ -25,7 +25,7 @@ function input(data) {
 }
 function showTools() {
   clearTimeout(hideTimer);
-  if (viewer.hidden || !byId('typing').hidden || !byId('files').hidden) return;
+  if (viewer.hidden || !byId('typing').hidden || !byId('files').hidden || !byId('settings').hidden) return;
   tools.hidden = false;
   byId('handle').hidden = true;
   if (viewport.covered()) hideTimer = setTimeout(() => {
@@ -36,6 +36,21 @@ function showTools() {
 const viewport = desktopViewport(stage, canvas, {enabled:() => controlling, input, tools:showTools});
 byId('fit').onclick = () => viewport.resize(true);
 byId('handle').onclick = showTools;
+function markQuality(value) {
+  for (const b of byId('qualities').children)
+    b.setAttribute('aria-pressed', String(b.dataset.quality === value));
+}
+byId('quality').onclick = () => {
+  clearTimeout(hideTimer);
+  tools.hidden = true;
+  byId('settings').hidden = false;
+  byId('qualityInfo').textContent = canvas.width + ' × ' + canvas.height + ' · 静止画面自动减少传输';
+};
+byId('closeSettings').onclick = () => {byId('settings').hidden = true;showTools();};
+for (const b of byId('qualities').children) b.onclick = () => {
+  send('quality '+b.dataset.quality);
+  byId('closeSettings').click();
+};
 function closeTyping() {
   byId('text').value = '';
   byId('text').blur();
@@ -77,11 +92,12 @@ byId('typingForm').onsubmit = e => {
     field.focus();
   }
 };
-for (const key of byId('keys').querySelectorAll('button')) {
+for (const key of byId('typing').querySelectorAll('[data-key]')) {
   key.onmousedown = e => e.preventDefault();
   key.onclick = () => input('key ' + key.dataset.key);
 }
 const files = filePanel({send, notify, open:() => {
+  byId('settings').hidden = true;
   viewport.cancel();
   closeTyping();
   clearTimeout(hideTimer);
@@ -121,6 +137,8 @@ function finish(text, error = false) {
   clearInterval(watchdog);
   clearTimeout(hideTimer);
   viewer.hidden = true;
+  byId('settings').hidden = true;
+  markQuality('native');
   files.reset();
   canvas.width = canvas.height = 0;
   pairing.hidden = false;
@@ -160,17 +178,24 @@ async function decode(blob) {
   }
 }
 
-async function draw(ws, blob) {
+async function draw(ws, data, patch) {
+  const offset = patch ? new DataView(data) : null;
+  const x = patch ? offset.getUint16(1) : 0, y = patch ? offset.getUint16(3) : 0;
+  const blob = new Blob([new Uint8Array(data, patch?5:0)], {type:'image/jpeg'});
   const image = await decode(blob);
   try {
     // 解码期间可能已经断开或换了会话，旧帧不能重新点亮画布。
     if (ws !== socket || ws.readyState !== WebSocket.OPEN) return;
-    const changed = canvas.width !== image.width || canvas.height !== image.height;
+    if (patch && (x+image.width>canvas.width || y+image.height>canvas.height)) {
+      send('ack');send('refresh');return;
+    }
+    const first = !canvas.width;
+    const changed = !patch && (canvas.width !== image.width || canvas.height !== image.height);
     if (changed) {
       canvas.width = image.width;
       canvas.height = image.height;
     }
-    context.drawImage(image, 0, 0);
+    context.drawImage(image, x, y);
     if (viewer.hidden) {
       pairing.hidden = true;
       viewer.hidden = false;
@@ -178,7 +203,8 @@ async function draw(ws, blob) {
     }
     if (changed) {
       viewport.resize(true);
-      notify(controlling ? '已获控制权 · 点按左键，长按右键，双指缩放' : '当前仅观看 · 双指缩放和平移');
+      if (first) notify(controlling ? '已获控制权 · 点按左键，长按右键，双指缩放' : '当前仅观看 · 双指缩放和平移');
+      else notify('画面尺寸 · '+canvas.width+' × '+canvas.height);
     }
     ws.send('ack');
   } finally {
@@ -223,6 +249,7 @@ function connect(pin) {
       files.show(true);
     }
     else if (approved && typeof data === 'string' && data.startsWith('file ')) files.message(data);
+    else if (approved && typeof data === 'string' && data.startsWith('quality ')) markQuality(data.slice(8));
     else if (data === 'pending') statusText('等待电脑确认', '请在电脑上确认本次请求');
     else if (approved && data === 'control-pending') {
       updateControl(false,true);
@@ -237,10 +264,10 @@ function connect(pin) {
     } else if (approved && data instanceof ArrayBuffer) {
       const kind = new Uint8Array(data)[0];
       if (kind === 70) return files.chunk(data);
-      if (kind !== 255 || mode === 'files') return finish(messages.error, true);
+      if ((kind !== 255 && kind !== 68) || mode === 'files') return finish(messages.error, true);
       // Keep JPEG decode order. File data and acknowledgements never wait for a video frame.
       frames = frames.then(() => {
-        if (ws === socket) return draw(ws, new Blob([data], {type:'image/jpeg'}));
+        if (ws === socket) return draw(ws, data, kind === 68);
       }).catch(() => {
         if (ws === socket) finish(messages.error, true);
       });
@@ -264,7 +291,11 @@ byId('disconnect').onclick = () => finish('已断开连接，可重新扫码或�
 window.addEventListener('pagehide', () => {
   if (socket) finish('已断开连接，请重新扫码');
 });
-document.addEventListener('visibilitychange', checkTimeout);
+document.addEventListener('visibilitychange', () => {
+  checkTimeout();
+  viewport.cancel();
+  if (!document.hidden && !viewer.hidden && mode !== 'files') send('refresh');
+});
 
 function readLink() {
   const match = /^#code=(\d{6})$/.exec(location.hash);

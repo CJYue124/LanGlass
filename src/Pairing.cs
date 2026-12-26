@@ -185,7 +185,8 @@ namespace LanGlass
             long ping = 3000, lastHeard = 0, nextFrame = 0, lastAck = 0, stats = 0;
             int outstanding = 0, displayed = 0;
             bool approved = false, control = false, asked = false;
-            long noticeAfter = 0;
+            long noticeAfter = 0, qualityAfter = 0;
+            string quality = "native";
             DesktopCapture capture = null;
             try
             {
@@ -250,8 +251,30 @@ namespace LanGlass
                             if (asked) socket.Text("control-pending");
                         }
                         else if (approved && command == "release-control") peer.Grant(false);
+                        else if (approved && peer.HasDesktop && command.StartsWith("quality ", StringComparison.Ordinal))
+                        {
+                            string next = command.Substring(8);
+                            if (next != "native" && next != "smooth" && next != "clear") throw new FormatException();
+                            if (quality != next && now >= qualityAfter)
+                            {
+                                quality = next;
+                                if (capture != null) capture.SetQuality(quality);
+                                nextFrame = 0;
+                                qualityAfter = now + 600;
+                            }
+                            socket.Text("quality " + quality);
+                        }
+                        else if (approved && peer.HasDesktop && command == "refresh")
+                        {
+                            if (capture != null && now >= qualityAfter)
+                            {
+                                capture.RequestFull();
+                                qualityAfter = now + 600;
+                            }
+                        }
                         else if (approved && command.StartsWith("input ", StringComparison.Ordinal))
                         {
+                            if (capture != null && capture.IdleFrames > 5) nextFrame = 0;
                             if (!peer.ApplyInput(command.Substring(6)) && now >= noticeAfter)
                             {
                                 socket.Text("input-blocked");
@@ -273,7 +296,7 @@ namespace LanGlass
                     ArraySegment<byte> image;
                     try
                     {
-                        if (capture == null) capture = new DesktopCapture();
+                        if (capture == null) { capture = new DesktopCapture(); capture.SetQuality(quality); }
                         image = capture.Capture();
                     }
                     catch (Exception)
@@ -282,8 +305,12 @@ namespace LanGlass
                         return;
                     }
                     if (peer.State != Phase.Approved) continue;
-                    if (outstanding++ == 0) lastAck = clock.ElapsedMilliseconds;
-                    socket.Frame(image);
+                    if (image.Count > 0)
+                    {
+                        if (outstanding++ == 0) lastAck = clock.ElapsedMilliseconds;
+                        socket.Frame(image);
+                    }
+                    else if (capture.IdleFrames > 12) nextFrame = clock.ElapsedMilliseconds + 65;
                     peer.Width = capture.Width;
                     peer.Height = capture.Height;
                     long elapsed = clock.ElapsedMilliseconds - stats;

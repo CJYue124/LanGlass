@@ -14,7 +14,14 @@ namespace LanGlass
         private static readonly int OwnerPid = Process.GetCurrentProcess().Id;
         private static readonly Dictionary<string, ushort> Keys = new Dictionary<string, ushort> {
             {"backspace",8}, {"tab",9}, {"enter",13}, {"escape",27}, {"space",32},
-            {"left",37}, {"up",38}, {"right",39}, {"down",40}, {"delete",46}
+            {"left",37}, {"up",38}, {"right",39}, {"down",40}, {"delete",46},
+            {"home",36}, {"end",35}, {"pageup",33}, {"pagedown",34}
+        };
+        private static readonly Dictionary<string, ushort[]> Shortcuts = new Dictionary<string, ushort[]> {
+            {"copy",new ushort[]{17,67}}, {"paste",new ushort[]{17,86}}, {"cut",new ushort[]{17,88}},
+            {"select",new ushort[]{17,65}}, {"undo",new ushort[]{17,90}}, {"redo",new ushort[]{17,89}},
+            {"find",new ushort[]{17,70}}, {"save",new ushort[]{17,83}}, {"switch",new ushort[]{18,9}},
+            {"back",new ushort[]{18,37}}, {"forward",new ushort[]{18,39}}, {"previous",new ushort[]{16,9}}
         };
         private const uint Move = 1, Down = 2, Up = 4, RightDown = 8, RightUp = 16;
         private const uint Wheel = 0x800, VirtualDesktop = 0x4000, Absolute = 0x8000;
@@ -42,7 +49,7 @@ namespace LanGlass
 
         private static NativeInput Key(ushort value, bool unicode, bool release)
         {
-            uint flags = unicode ? 4u : (value >= 37 && value <= 46 ? 1u : 0u);
+            uint flags = unicode ? 4u : (value >= 33 && value <= 46 ? 1u : 0u);
             return new NativeInput { Kind = 1, Key = new KeyboardData {
                 KeyCode = unicode ? (ushort)0 : value, ScanCode = unicode ? value : (ushort)0,
                 Flags = flags | (release ? 2u : 0u)
@@ -59,8 +66,16 @@ namespace LanGlass
             if (dragging || IsLocalUi(GetForegroundWindow())) return false;
             if (command.StartsWith("key ", StringComparison.Ordinal))
             {
+                string name = command.Substring(4);
+                ushort[] shortcut;
+                if (Shortcuts.TryGetValue(name, out shortcut))
+                {
+                    // Send the whole shortcut in one batch, including modifier release.
+                    return Send(Key(shortcut[0],false,false), Key(shortcut[1],false,false),
+                        Key(shortcut[1],false,true), Key(shortcut[0],false,true));
+                }
                 ushort value;
-                return Keys.TryGetValue(command.Substring(4), out value) && Send(Key(value, false, false), Key(value, false, true));
+                return Keys.TryGetValue(name, out value) && Send(Key(value, false, false), Key(value, false, true));
             }
             string text = command.Substring(5);
             if (text.Length == 0 || text.Length > 512) return false;

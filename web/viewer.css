@@ -180,7 +180,9 @@ footer { color: #647781; font-size: 13px; margin-top: 22px; }
 #text { width:0; flex:1; padding:9px; background:#f7fafb; color:#102e40; border:1px solid #cad9de; }
 #keys { display:grid; grid-template-columns:repeat(5,1fr); gap:6px; }
 #keys button { padding:9px 0; }
-#keys button:nth-child(6) { grid-column:2; }
+#shortcuts { border-top:1px solid #dce8eb; margin-top:10px; padding-top:10px; display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px; }
+#shortcuts button { padding:9px 1px; color:#006a64; background:#e5f4f1; font-size:13px; }
+@media(max-height:560px) { #shortcuts { grid-template-columns:repeat(6,minmax(0,1fr)); } }
 #toast {
   position:fixed; top:calc(12px + env(safe-area-inset-top)); left:50%;
   transform:translateX(-50%); color:#f3fffe; background:#173642f0;
@@ -217,3 +219,10 @@ footer { color: #647781; font-size: 13px; margin-top: 22px; }
 .fileActions .primary { flex:1; border-radius:13px; background:var(--accent); color:white; text-align:center; font-weight:600; padding:12px; font-size:15px; text-decoration:none; }
 #leaveFiles { background:#fff0ed; color:#b33932; }
 @media(max-width:390px) { #tools button {padding-inline:6px;} }
+#qualities { display:flex; gap:8px; margin:12px 0; }
+#qualities button { flex:1; padding:10px 4px; }
+#qualities small { display:block; font-weight:400; opacity:.85; margin-top:4px; }
+#qualities button[aria-pressed="true"] { background:var(--accent); color:white; }
+#qualityInfo { color:#506977; font-size:13px; }
+@media(max-width:460px) { #tools button {flex:1; padding-inline:6px;} }
+@media(max-height:560px) and (max-width:700px) { #tools button {padding-inline:7px; font-size:12px;} }
