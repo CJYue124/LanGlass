@@ -2,13 +2,14 @@
 param([switch] $Launch)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath (Join-Path $PSScriptRoot '..')
-$package = (Resolve-Path -LiteralPath 'dist\LanGlass-0.1.0-Setup.msi').Path
+$version = ([version](Get-Item -LiteralPath dist/LanGlass.exe).VersionInfo.FileVersion).ToString(3)
+$package = (Resolve-Path -LiteralPath "dist\LanGlass-$version-Setup.msi").Path
 $work = (Resolve-Path -LiteralPath '.work').Path
 $target = Join-Path $work 'installed'
 $program = Join-Path $target 'LanGlass.exe'
 $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) '局域网投屏.lnk'
 $key = 'HKCU:\Software\LanGlass'
-$product = '{87C57AE6-D96F-4E64-B645-A14C771EB11A}'
+$product = '{A133CE99-32A9-4C5E-86DD-F0C8E93248BD}'
 $installer = New-Object -ComObject WindowsInstaller.Installer
 if (($installer.ProductState($product) -ne -1) -or (Test-Path -LiteralPath $key) -or
     (Test-Path -LiteralPath $shortcut) -or (Test-Path -LiteralPath $program)) {

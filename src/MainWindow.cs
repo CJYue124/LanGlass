@@ -19,7 +19,9 @@ namespace LanGlass
             Line = Color.FromArgb(219, 231, 231), Red = Color.FromArgb(190, 64, 59);
         private readonly Timer timer = new Timer { Interval = 180 };
         private readonly ToolTip tip = new ToolTip { InitialDelay = 300 };
-        private readonly Button copy, refresh, choose, allow, deny, end, retry;
+        private readonly Button copy, refresh, choose, allow, deny, end, retry, viewOnly, revoke;
+        private bool hotkey;
+        private bool requesting, controlling;
         private readonly float dpi;
         private readonly Icon logo;
         private List<LanAddress> networks = new List<LanAddress>();
@@ -33,6 +35,20 @@ namespace LanGlass
 
         [DllImport("user32.dll")]
         private static extern bool FlashWindow(IntPtr window, bool invert);
+        [DllImport("user32.dll")]
+        private static extern bool RegisterHotKey(IntPtr window, int id, uint modifiers, uint key);
+        [DllImport("user32.dll")]
+        private static extern bool UnregisterHotKey(IntPtr window, int id);
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x0312 && m.WParam.ToInt32() == 74)
+            {
+                Decide(Phase.Ended);
+                return;
+            }
+            base.WndProc(ref m);
+        }
 
         public MainWindow()
         {
@@ -52,9 +68,17 @@ namespace LanGlass
             copy = ActionButton("\uE8C8", "复制地址", 574, 193, 36, 34, Color.White, Teal, CopyUrl);
             refresh = ActionButton("\uE72C", "更换配对码", 574, 274, 36, 34, Color.White, Teal,
                 delegate { if (server != null) server.Pairing.Renew(); UpdateState(); });
-            deny = ActionButton("拒绝", "拒绝", 253, 263, 110, 44, BackColor, Ink, delegate { Decide(Phase.Denied); });
-            allow = ActionButton("允许查看", "允许查看", 377, 263, 145, 44, Teal, Color.White, delegate { Decide(Phase.Approved); });
-            end = ActionButton("结束共享", "结束共享", 253, 263, 145, 44, Red, Color.White, delegate { Decide(Phase.Ended); });
+            deny = ActionButton("拒绝", "拒绝", 253, 263, 80, 44, BackColor, Ink, delegate { Decide(Phase.Denied); });
+            viewOnly = ActionButton("仅观看", "仅观看", 342, 263, 100, 44, BackColor, Ink, delegate {
+                if (server != null) server.Pairing.Decide(viewer, Phase.Approved, true);
+                UpdateState();
+            });
+            allow = ActionButton("允许查看", "允许查看", 451, 263, 142, 44, Teal, Color.White, delegate { Decide(Phase.Approved); });
+            end = ActionButton("结束共享", "结束共享", 253, 263, 108, 44, Red, Color.White, delegate { Decide(Phase.Ended); });
+            revoke = ActionButton("停止控制", "停止控制", 371, 263, 108, 44, BackColor, Ink, delegate {
+                if (viewer != null) viewer.Grant(false);
+                UpdateState();
+            });
             retry = ActionButton("重新检测", "重新检测", 253, 263, 145, 44, Teal, Color.White, delegate { Connect(null); });
 
             Shown += delegate
@@ -94,7 +118,9 @@ namespace LanGlass
 
         private void Decide(Phase decision)
         {
-            if (server != null) server.Pairing.Decide(viewer, decision);
+            if (decision != Phase.Ended && viewer != null && viewer.State == Phase.Approved && viewer.ControlRequested)
+                viewer.Grant(decision == Phase.Approved);
+            else if (server != null) server.Pairing.Decide(viewer, decision);
             UpdateState();
         }
 
@@ -175,6 +201,8 @@ namespace LanGlass
         {
             var current = server == null ? null : server.Pairing.Active;
             Phase? state = current == null ? (Phase?)null : current.State;
+            bool asks = current != null && current.ControlRequested;
+            bool controls = current != null && current.ControlEnabled;
             string pin = server == null || current != null ? null : server.Pairing.Code;
             string detail = "";
             if (state == Phase.Pending)
@@ -184,10 +212,20 @@ namespace LanGlass
                     (current.Height > 0 ? "     " + current.Width + " × " + current.Height +
                         (current.Fps > 0 ? "     " + current.Fps + " FPS" : "") : "     正在采集桌面…");
             string identity = pin == null ? null : server.Url + "/#code=" + pin;
-            bool changed = viewer != current || phase != state || code != identity || info != detail;
-            bool request = viewer != current && state == Phase.Pending;
+            bool changed = viewer != current || phase != state || code != identity || info != detail ||
+                controlling != controls || requesting != asks;
+            bool request = (viewer != current && state == Phase.Pending) || (asks && !requesting);
             viewer = current;
+            requesting = asks;
+            controlling = controls;
             phase = state;
+            if (state == Phase.Approved && !hotkey && changed)
+                hotkey = RegisterHotKey(Handle, 74, 3, (uint)Keys.F9);
+            else if (state != Phase.Approved && hotkey)
+            {
+                UnregisterHotKey(Handle, 74);
+                hotkey = false;
+            }
             info = detail;
             if (code != identity)
             {
@@ -201,8 +239,12 @@ namespace LanGlass
                 }
             }
             copy.Visible = refresh.Visible = code != null;
-            allow.Visible = deny.Visible = state == Phase.Pending;
-            end.Visible = state == Phase.Approved;
+            bool controlRequest = state == Phase.Pending && current.Purpose == Purpose.Control;
+            allow.Visible = deny.Visible = state == Phase.Pending || asks;
+            allow.Text = allow.AccessibleName = controlRequest || asks ? "允许控制" : "允许查看";
+            viewOnly.Visible = controlRequest;
+            end.Visible = state == Phase.Approved && !asks;
+            revoke.Visible = state == Phase.Approved && controls;
             retry.Visible = server == null && !locked;
             choose.Visible = server != null && networks.Count > 1 && current == null;
             if (choose.Visible) choose.Text = server.Address.Name + "  ˅";
@@ -257,13 +299,14 @@ namespace LanGlass
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.DrawIcon(logo, new Rectangle(Px(28), Px(21), Px(38), Px(38)));
             Label(g, "局域网投屏", 77, 19, 132, 40, 23, Ink, true);
-            Label(g, "v0.1.0", 208, 23, 198, 36, 14, Muted, false, "Segoe UI");
+            Label(g, "v" + typeof(Program).Assembly.GetName().Version.ToString(3), 208, 23, 198, 36, 14, Muted, false, "Segoe UI");
             bool offline = server == null;
-            string status = offline ? "未连接" : phase == Phase.Pending ? "等待确认" :
+            string status = offline ? "未连接" : phase == Phase.Pending || requesting ? "等待确认" : controlling ? "控制中" :
                 phase == Phase.Approved ? "正在共享" : phase != null ? "断开中" : "等待连接";
-            Color accent = offline ? Muted : phase == Phase.Pending ? Color.FromArgb(167, 98, 0) : Teal;
+            Color accent = offline ? Muted : controlling ? Red : phase == Phase.Pending || requesting ? Color.FromArgb(167, 98, 0) : Teal;
             using (var pill = Round(new Rectangle(Px(533), Px(25), Px(108), Px(31)), Px(15)))
-            using (var fill = new SolidBrush(offline ? Line : phase == Phase.Pending ? Color.FromArgb(255, 241, 210) : Mint))
+            using (var fill = new SolidBrush(offline ? Line : controlling ? Color.MistyRose :
+                phase == Phase.Pending || requesting ? Color.FromArgb(255, 241, 210) : Mint))
             using (var dot = new SolidBrush(accent))
             {
                 g.FillPath(fill, pill);
@@ -305,15 +348,20 @@ namespace LanGlass
         private void DrawSession(Graphics g)
         {
             bool sharing = phase == Phase.Approved, pending = phase == Phase.Pending;
+            bool askControl = requesting || (pending && viewer.Purpose == Purpose.Control);
             using (var circle = new SolidBrush(Mint)) g.FillEllipse(circle, Px(72), Px(147), Px(137), Px(137));
             Label(g, sharing ? "\uE7F4" : pending ? "\uE8EA" : "\uE701", 109, 171, 80, 88, 62, Teal, false, "Segoe MDL2 Assets");
-            string title = sharing ? "正在共享完整桌面" : pending ? "允许查看完整桌面吗？" :
+            string title = askControl ? "允许对方操作电脑吗？" : controlling ? "对方正在控制电脑" :
+                sharing ? "正在共享完整桌面" : pending ? "允许查看完整桌面吗？" :
                 viewer != null ? "正在断开…" : locked ? "电脑已锁定" : "等待局域网连接";
             Label(g, title, 252, 121, 378, 39, 23, Ink, true);
             if (viewer != null)
             {
                 Label(g, viewer.Device + "   ·   " + viewer.Address, 253, 166, 370, 26, 17, Teal, true, "Segoe UI");
-                Label(g, "对方可查看所有显示器的画面，无法操作电脑。", 253, 201, 378, 24, 14, Ink);
+                string note = askControl ? "对方将看到完整桌面，并可使用鼠标和键盘。" :
+                    controlling ? (hotkey ? "按 Ctrl + Alt + F9 可立即断开。" : "点击停止控制可切换为仅观看。") :
+                    "对方可查看所有显示器的画面，无法操作电脑。";
+                Label(g, note, 253, 201, 378, 24, 14, askControl || controlling ? Red : Ink);
                 Label(g, info, 253, 225, 370, 24, 14, Muted);
             }
             else Label(g, problem ?? "正在检测可用网络…", 253, 174, 374, 32, 15, Muted);

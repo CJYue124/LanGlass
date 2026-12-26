@@ -30,18 +30,19 @@ try {
 & $compiler /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /warn:4 /win32icon:src/LanGlass.ico `
     /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:.work/QRCoder.dll `
     /resource:.work/QRCoder.dll,QRCoder.dll /resource:.work/LICENSE.txt,QRCoder.LICENSE.txt /resource:LICENSE,LICENSE.txt `
-    /resource:web/index.html,index.html /resource:web/viewer.css,viewer.css /resource:web/viewer.js,viewer.js `
+    /resource:web/index.html,index.html /resource:web/viewer.css,viewer.css /resource:web/viewer.js,viewer.js /resource:web/gestures.js,gestures.js `
     /out:dist/LanGlass.exe src\*.cs
 if ($LASTEXITCODE -ne 0) { throw 'Compilation failed' }
 Copy-Item -LiteralPath .work/LICENSE.txt -Destination dist/QRCoder.LICENSE.txt -Force
 Copy-Item -LiteralPath LICENSE -Destination dist/LICENSE.txt -Force
-$portable = 'dist/LanGlass-0.1.0-Portable.zip'
+$version = ([version](Get-Item -LiteralPath dist/LanGlass.exe).VersionInfo.FileVersion).ToString(3)
+$portable = "dist/LanGlass-$version-Portable.zip"
 Compress-Archive -LiteralPath dist/LanGlass.exe,dist/QRCoder.LICENSE.txt,dist/LICENSE.txt -DestinationPath $portable -Force
 $packages = @($portable)
 if (-not $PortableOnly) {
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\packaging\Build-Installer.ps1
     if ($LASTEXITCODE -ne 0) { throw 'MSI build failed' }
-    $packages += 'dist/LanGlass-0.1.0-Setup.msi'
+    $packages += "dist/LanGlass-$version-Setup.msi"
 }
 $sums = foreach ($file in $packages) {
     $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()

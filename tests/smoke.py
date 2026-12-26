@@ -22,6 +22,11 @@ def view(page):
         return [r.x,r.y,r.right,r.bottom,s.width,s.height];
     }""")
 
+def request_view(page, url):
+    page.goto(url)
+    page.locator('[data-mode="view"]').click()
+    page.locator('#connect').click()
+
 def pinch(page):
     cdp = page.context.new_cdp_session(page)
     def touch(event, points):
@@ -115,7 +120,7 @@ def run(p, engine, exe):
         page.wait_for_timeout(850)
         mem = proc.memory_info()
         print('Idle working set %.2f MiB, private %.2f MiB' % (mem.rss/2**20, mem.private/2**20))
-        page.goto(app.url)
+        request_view(page, app.url)
         page.get_by_text('等待电脑确认',exact=True).wait_for()
         assert '#' not in page.url
         page.wait_for_timeout(350)
@@ -125,7 +130,7 @@ def run(p, engine, exe):
         page.locator('#status').filter(has_text='拒绝').wait_for()
         assert page.evaluate('metrics.bytes') == 0
         url = app.qr(app.url)
-        page.goto(app.url)
+        request_view(page, app.url)
         page.locator('#status').filter(has_text='无效').wait_for()
         print("No frames before consent, denial and stale QR rejection OK")
 
@@ -133,7 +138,7 @@ def run(p, engine, exe):
         page.locator('#connect').click()
         page.get_by_text('等待电脑确认',exact=True).wait_for()
         other = context.new_page()
-        other.goto(url)
+        request_view(other, url)
         other.locator('#status').filter(has_text='正忙').wait_for()
         other.close()
         assert page.evaluate('metrics.bytes') == 0
@@ -173,9 +178,9 @@ def run(p, engine, exe):
         page.locator('#disconnect').click()
         assert view(page)[-2:]==[0,0]
         again = app.qr(url)
-        page.goto(url)
+        request_view(page, url)
         page.locator('#status').filter(has_text='无效').wait_for()
-        page.goto(again)
+        request_view(page, again)
         page.get_by_text('等待电脑确认',exact=True).wait_for()
         app.click('允许查看')
         page.locator('#screen').wait_for()
@@ -183,7 +188,7 @@ def run(p, engine, exe):
         page.locator('#status').filter(has_text='结束共享').wait_for()
         assert view(page)[-2:]==[0,0]
         newer = app.qr(again)
-        page.goto(again)
+        request_view(page, again)
         page.locator('#status').filter(has_text='无效').wait_for()
         print('Orientation, fit, both sides disconnect, code renewal and manual entry OK')
 

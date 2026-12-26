@@ -4,11 +4,11 @@ if (-not $Dist) { $Dist = Join-Path $PSScriptRoot '..\dist' }
 
 # Run with Windows PowerShell 5.1. Both makecab and Windows Installer ship with Windows.
 $ErrorActionPreference = 'Stop'
-$version = '0.1.0'
-$productCode = '{87C57AE6-D96F-4E64-B645-A14C771EB11A}'
+$productCode = '{A133CE99-32A9-4C5E-86DD-F0C8E93248BD}'
 $upgradeCode = '{96D445B5-ACA4-4511-A433-4A507457EB4A}'
 $componentCode = '{5CD716C5-C94A-4FEE-85E9-D747BDDE75B9}'
 $app = Get-Item -LiteralPath (Join-Path $Dist 'LanGlass.exe')
+$version = ([version]$app.VersionInfo.FileVersion).ToString(3)
 $work = New-Item -ItemType Directory -Force -Path (Join-Path $PSScriptRoot '..\.work\packaging')
 $msi = Join-Path $work.FullName "LanGlass-$version-Setup.msi"
 $cab = Join-Path $work.FullName 'LanGlass.cab'

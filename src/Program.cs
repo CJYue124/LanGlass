@@ -8,8 +8,8 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("LanGlass")]
 [assembly: AssemblyDescription("局域网桌面投屏")]
 [assembly: AssemblyCopyright("Copyright © 2026 CJYue124 · GPL-3.0-only")]
-[assembly: AssemblyVersion("0.1.0.0")]
-[assembly: AssemblyFileVersion("0.1.0.0")]
+[assembly: AssemblyVersion("0.2.0.0")]
+[assembly: AssemblyFileVersion("0.2.0.0")]
 
 namespace LanGlass
 {

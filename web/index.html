@@ -2,66 +2,75 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="theme-color" content="#f1f7f7">
-  <title>局域网投屏 · 查看电脑桌面</title>
+  <title>局域网投屏</title>
   <link rel="stylesheet" href="/viewer.css">
+  <script defer src="/gestures.js"></script>
   <script defer src="/viewer.js"></script>
 </head>
 <body>
+  <svg class="symbols" aria-hidden="true">
+    <symbol id="i-desktop" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4M8 21h8"/></symbol>
+    <symbol id="i-control" viewBox="0 0 24 24"><path d="m4 3 16 10-8 1-4 7zM14 15l5 6"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12q10-16 20 0-10 16-20 0z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-fit" viewBox="0 0 24 24"><path d="M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5"/><rect x="7" y="8" width="10" height="8" rx="1"/></symbol>
+    <symbol id="i-end" viewBox="0 0 24 24"><path d="M12 3v9M6.5 5.5a9 9 0 1 0 11 0"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><rect x="1.5" y="5" width="21" height="14" rx="2"/><path d="M5 9h.2m3 0h.2m3.4 0h.2m3.2 0h.2m3 0h.2M5 12h.2m3 0h.2m3.4 0h.2m3.2 0h.2m3 0h.2M8 15h8"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  </svg>
   <main id="pairing">
     <section class="card" aria-labelledby="heading">
       <header>
         <svg class="logo" viewBox="0 0 36 36" aria-hidden="true">
-          <rect x="3" y="5" width="24" height="18" rx="4"></rect>
-          <rect x="11" y="13" width="22" height="18" rx="4" fill="white"></rect>
+          <rect x="3" y="5" width="24" height="18" rx="4"/>
+          <rect x="11" y="13" width="22" height="18" rx="4" fill="white"/>
         </svg>
         局域网投屏
       </header>
-      <div class="computer">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <rect x="2" y="3.5" width="20" height="13.5" rx="2"></rect>
-          <path d="M12 17v4M8 21h8"></path>
-        </svg>
-        <span id="host"></span>
-      </div>
-      <h1 id="heading">查看电脑桌面</h1>
-      <p id="status" role="status">输入电脑上显示的 6 位临时配对码</p>
+      <div class="computer"><svg><use href="#i-desktop"/></svg><span id="host"></span></div>
+      <h1 id="heading">连接电脑</h1>
+      <p id="status" role="status">输入电脑上显示的 6 位配对码</p>
       <form id="form">
-        <input id="code" aria-label="6 位临时配对码" inputmode="numeric" pattern="[0-9]{6}"
+        <input id="code" aria-label="配对码" inputmode="numeric" pattern="[0-9]{6}"
                autocomplete="off" required spellcheck="false" placeholder="000000">
-        <button id="connect" type="submit" disabled>请求连接</button>
+        <div id="modes" role="group" aria-label="连接方式">
+          <button type="button" data-mode="control" aria-pressed="true"><svg><use href="#i-control"/></svg>控制电脑</button>
+          <button type="button" data-mode="view" aria-pressed="false"><svg><use href="#i-eye"/></svg>仅观看</button>
+        </div>
+        <button id="connect" type="submit" disabled>请求控制</button>
       </form>
       <button id="cancel" type="button" hidden>取消请求</button>
-      <footer>
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M12 3 3.5 6v5c0 5 3.5 8.5 8.5 11 5-2.5 8.5-6 8.5-11V6Z"></path>
-          <path d="m8.5 12 2.5 2.5 5-5"></path>
-        </svg>
-        仅可查看画面，需电脑端同意
-      </footer>
+      <footer>需电脑端同意 · 仅在可信局域网使用</footer>
     </section>
   </main>
-
   <main id="viewer" hidden>
     <div id="stage">
       <canvas id="screen" width="0" height="0" aria-label="实时电脑桌面"></canvas>
     </div>
-    <div id="tools" role="toolbar" aria-label="观看工具">
-      <button type="button" id="fit">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5"></path>
-          <rect x="7" y="8" width="10" height="8" rx="1"></rect>
-        </svg>
-        适应屏幕
-      </button>
-      <button type="button" id="disconnect">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M12 3v9M6.5 5.5a9 9 0 1 0 11 0"></path>
-        </svg>
-        断开
-      </button>
+    <button id="handle" type="button" aria-label="显示工具栏" hidden><span></span></button>
+    <div id="tools" role="toolbar" aria-label="会话工具">
+      <button type="button" id="fit"><svg><use href="#i-fit"/></svg>适应屏幕</button>
+      <button type="button" id="control"><svg><use href="#i-control"/></svg><span>申请控制</span></button>
+      <button type="button" id="keyboard" hidden><svg><use href="#i-key"/></svg>键盘</button>
+      <button type="button" id="disconnect"><svg><use href="#i-end"/></svg>断开</button>
     </div>
+    <section id="typing" class="sheet" aria-label="输入到电脑" hidden>
+      <div class="row"><strong>输入到电脑</strong>
+        <button class="close" id="closeTyping" type="button" aria-label="关闭键盘"><svg><use href="#i-close"/></svg></button>
+      </div>
+      <form id="typingForm" class="row">
+        <input id="text" type="text" maxlength="512" autocomplete="off" placeholder="先点电脑输入框，再输入文字">
+        <button class="primary" type="submit">发送</button>
+      </form>
+      <div id="keys">
+        <button data-key="backspace">退格</button><button data-key="enter">回车</button>
+        <button data-key="space">空格</button><button data-key="tab">Tab</button>
+        <button data-key="escape">Esc</button><button data-key="left">←</button>
+        <button data-key="up">↑</button><button data-key="down">↓</button><button data-key="right">→</button>
+      </div>
+    </section>
   </main>
+  <div id="toast" role="status" hidden></div>
 </body>
 </html>

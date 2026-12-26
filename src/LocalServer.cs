@@ -31,6 +31,7 @@ namespace LanGlass
 
         public bool Allows(IPAddress peer)
         {
+            if (IPAddress.IsLoopback(IP)) return IPAddress.IsLoopback(peer);
             if (!IsPrivate(peer)) return false;
             byte[] mask = Mask.GetAddressBytes(), local = IP.GetAddressBytes(), remote = peer.GetAddressBytes();
             for (int i = 0; i < 4; i++)
@@ -148,6 +149,7 @@ namespace LanGlass
                         Write(stream, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
                         return;
                     case "/": path = "/index.html"; type = "text/html"; break;
+                    case "/gestures.js":
                     case "/viewer.js": type = "text/javascript"; break;
                     case "/viewer.css": type = "text/css"; break;
                     default:
@@ -222,7 +224,7 @@ namespace LanGlass
         }
     }
 
-    // RFC 6455 subset. Clients only send short, unfragmented ASCII commands.
+    // RFC 6455 with bounded text commands and explicit limits for binary data.
     internal sealed class ViewSocket
     {
         private readonly Socket socket;
@@ -245,36 +247,84 @@ namespace LanGlass
 
         public bool Readable(int microseconds) { return socket.Poll(microseconds, SelectMode.SelectRead); }
 
-        private void ReadExactly(int size)
+        private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
+        private byte[] payload = new byte[4096];
+
+        private void ReadExactly(byte[] dest, int offset, int size)
         {
-            int offset = 0;
             var timer = System.Diagnostics.Stopwatch.StartNew();
-            while (offset < size)
+            while (size > 0)
             {
-                int n = stream.Read(buffer, offset, size - offset);
+                int n = stream.Read(dest, offset, size);
                 if (n == 0 || timer.ElapsedMilliseconds > 4500) throw new EndOfStreamException();
                 offset += n;
+                size -= n;
             }
         }
 
         public string Receive()
         {
-            ReadExactly(2);
-            int op = buffer[0], size = buffer[1] & 127;
-            if (buffer[1] < 128 || size > 125) throw new FormatException();
-            ReadExactly(size + 4);
-            for (int i = 0; i < size; i++) buffer[i+4] ^= buffer[i%4];
-            switch (op)
-            {
-                case 0x81: return Encoding.ASCII.GetString(buffer, 4, size);
-                case 0x88: Send(8, new ArraySegment<byte>(buffer, 4, size)); throw new EndOfStreamException();
-                case 0x89: Send(10, new ArraySegment<byte>(buffer, 4, size)); return "";
-                case 0x8A: return "";
-                default: throw new FormatException();
-            }
+            ArraySegment<byte> unused;
+            return Receive(0, out unused);
         }
 
-        public void Text(string message) { Send(1, new ArraySegment<byte>(Encoding.ASCII.GetBytes(message))); }
+        // Fragmented browser messages are reassembled within a per-session limit.
+        // A returned segment only remains valid until the next receive.
+        public string Receive(int maxBinary, out ArraySegment<byte> binary)
+        {
+            binary = new ArraySegment<byte>();
+            int used = 0, kind = 0, fragments = 0;
+            do
+            {
+                if (++fragments > 128) throw new FormatException();
+                ReadExactly(buffer, 0, 2);
+                int op = buffer[0] & 15, length = buffer[1] & 127;
+                bool final = (buffer[0] & 128) != 0;
+                if (buffer[1] < 128 || (buffer[0] & 112) != 0) throw new FormatException();
+                if (op >= 8)
+                {
+                    if (!final || length > 125 || op > 10) throw new FormatException();
+                    ReadExactly(buffer, 0, length + 4);
+                    for (int i = 0; i < length; i++) buffer[i+4] ^= buffer[i%4];
+                    if (op == 8) { Send(8, new ArraySegment<byte>(buffer, 4, length)); throw new EndOfStreamException(); }
+                    if (op == 9) Send(10, new ArraySegment<byte>(buffer, 4, length));
+                    if (kind == 0) return "";
+                    continue;
+                }
+                if (kind == 0 && (op == 1 || op == 2)) kind = op;
+                else if (kind == 0 || op != 0) throw new FormatException();
+                int limit = kind == 1 ? 4096 : maxBinary;
+                if (limit == 0) throw new FormatException();
+                if (length >= 126)
+                {
+                    int extended = length == 126 ? 2 : 8;
+                    ReadExactly(buffer, 0, extended);
+                    length = 0;
+                    for (int i = 0; i < extended; i++)
+                    {
+                        if (length > limit / 256) throw new FormatException();
+                        length = (length << 8) | buffer[i];
+                    }
+                }
+                if (used + length > limit) throw new FormatException();
+                if (payload.Length < used + length)
+                    Array.Resize(ref payload, Math.Min(limit, Math.Max(used + length, payload.Length * 2)));
+                ReadExactly(buffer, 0, 4);
+                ReadExactly(payload, used, length);
+                for (int i = 0; i < length; i++) payload[used+i] ^= buffer[i%4];
+                used += length;
+                if (!final) continue;
+                if (kind == 1)
+                {
+                    try { return Utf8.GetString(payload, 0, used); }
+                    catch (DecoderFallbackException) { throw new FormatException(); }
+                }
+                binary = new ArraySegment<byte>(payload, 0, used);
+                return null;
+            } while (true);
+        }
+
+        public void Text(string message) { Send(1, new ArraySegment<byte>(Utf8.GetBytes(message))); }
         public void Frame(ArraySegment<byte> data) { Send(2, data); }
 
         private void Send(byte op, ArraySegment<byte> data)
