@@ -32,6 +32,8 @@ public final class ProjectionService extends Service {
     private VirtualDisplay virtual;
     private DisplayManager displays;
     private ImageReader reader;
+    private AvcSender avc;
+    private boolean jpegOnly;
     private Bitmap padded, frame;
     private Canvas canvas;
     private int width,height;
@@ -43,7 +45,9 @@ public final class ProjectionService extends Service {
     private volatile boolean requested;
     private boolean controlSession;
     private boolean listenForLock;
-    private long lastMessage, lastFrame;
+    private long lastMessage, nextFrame;
+    private static final long FRAME_NS = 1_000_000_000L / 30;
+    private Image pendingImage;
     private final AtomicInteger outstanding=new AtomicInteger();
 
     static boolean active() {return live!=null && !live.ended;}
@@ -153,9 +157,12 @@ public final class ProjectionService extends Service {
         lastMessage=SystemClock.elapsedRealtime();
         if(msg.equals("pending")) update("等待电脑端确认 · "+host);
         else if(msg.equals("ping")) send("pong");
+        else if(msg.equals("video jpeg")) {
+            encoder.post(()->fallback(avc));
+        }
         else if(msg.equals("ack")) {
             if (outstanding.get()>0) outstanding.decrementAndGet();
-            encoder.post(()->{ if(reader!=null) image(reader); });
+            encoder.post(this::sendLatest);
         }
         else if(msg.equals("cast-ready view") || msg.equals("cast-ready control")) {
             if(streaming)return;
@@ -177,6 +184,33 @@ public final class ProjectionService extends Service {
         }
     }
 
+    private void fallback(AvcSender current) {
+        if(ended || current==null || current!=avc || jpegOnly)return;
+        jpegOnly=true;
+        resize();
+    }
+
+    private final AvcSender.Output videoOutput=new AvcSender.Output(){
+        @Override public boolean send(byte[] packet) {
+            if(ended || !socket.isOpen() || outstanding.get()>=3)return false;
+            outstanding.incrementAndGet();
+            socket.send(packet);
+            return true;
+        }
+        @Override public void fallback(AvcSender sender){ProjectionService.this.fallback(sender);}
+    };
+
+    private void attach(Surface surface,int dpi) {
+        if(virtual==null) {
+            virtual=projection.createVirtualDisplay("LanGlass",width,height,dpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,surface,null,encoder);
+            if(virtual==null)throw new IllegalStateException("No display");
+        } else {
+            virtual.resize(width,height,dpi);
+            virtual.setSurface(surface);
+        }
+    }
+
     // Reuse the same projection and virtual display across orientation changes.
     private void resize() {
         if (ended || !streaming) return;
@@ -191,22 +225,31 @@ public final class ProjectionService extends Service {
             if ((m.widthPixels>m.heightPixels)!=landscape) {
                 int old=m.widthPixels; m.widthPixels=m.heightPixels; m.heightPixels=old;
             }
-            if (reader!=null && m.widthPixels==screenWidth && m.heightPixels==screenHeight) return;
+            if ((reader!=null || (avc!=null && !jpegOnly)) &&
+                m.widthPixels==screenWidth && m.heightPixels==screenHeight)return;
             screenWidth=m.widthPixels;screenHeight=m.heightPixels;
-            float scale=Math.min(1f,1280f/Math.max(screenWidth,screenHeight));
+            float scale=Math.min(1f,Math.min(1920f/Math.max(screenWidth,screenHeight),
+                1080f/Math.min(screenWidth,screenHeight)));
             width=Math.max(2,Math.round(screenWidth*scale/2f)*2);
             height=Math.max(2,Math.round(screenHeight*scale/2f)*2);
-            ImageReader next=ImageReader.newInstance(width,height,PixelFormat.RGBA_8888,3);
-            next.setOnImageAvailableListener(this::image,encoder);
-            if(virtual==null) {
-                virtual=projection.createVirtualDisplay("LanGlass",width,height,m.densityDpi,
-                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,next.getSurface(),null,encoder);
-            } else {
-                virtual.resize(width,height,m.densityDpi);
-                virtual.setSurface(next.getSurface());
+            if(virtual!=null)virtual.setSurface(null);
+            if(avc!=null){avc.close(); avc=null;}
+            discardPending();
+            if(reader!=null){reader.close();reader=null;}
+            if(!jpegOnly) {
+                avc=new AvcSender(width,height,encoder,videoOutput);
+                try {
+                    attach(avc.open(),m.densityDpi);
+                    return;
+                } catch(java.io.IOException | RuntimeException e) {
+                    avc.close();
+                    avc=null;
+                    jpegOnly=true;
+                }
             }
-            if(reader!=null)reader.close();
-            reader=next;
+            reader=ImageReader.newInstance(width,height,PixelFormat.RGBA_8888,3);
+            reader.setOnImageAvailableListener(this::image,encoder);
+            attach(reader.getSurface(),m.densityDpi);
             recycle();
             frame=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
             canvas=new Canvas(frame);
@@ -214,38 +257,57 @@ public final class ProjectionService extends Service {
     }
 
     private boolean scheduled;
-    private final Runnable drain = () -> {
+    private final Runnable drain = () -> {scheduled=false;sendLatest();};
+    private void discardPending() {
+        if(pendingImage!=null)pendingImage.close();
+        pendingImage=null;
+        encoder.removeCallbacks(drain);
         scheduled=false;
-        if(reader!=null) image(reader);
-    };
+        nextFrame=0;
+    }
+
     private void image(ImageReader src) {
-        if (ended || src!=reader || scheduled || outstanding.get()>=2 || !socket.isOpen()) return;
-        // Leave the newest image in the queue while waiting, so a brief change
-        // followed by a static screen cannot be discarded by the frame limiter.
-        long delay=lastFrame+50-SystemClock.elapsedRealtime();
-        if (delay>0) {
+        if (ended || src!=reader) return;
+        try {
+            Image newest=src.acquireLatestImage();
+            if(newest==null) return;
+            if(pendingImage!=null)pendingImage.close();
+            pendingImage=newest;
+            sendLatest();
+        } catch(RuntimeException e){main.post(()->end("画面采集中断"));}
+    }
+
+    // Replace a pending image with the freshest one during pacing or backpressure.
+    // Preserve the final change even when Android stops producing new frames.
+    private void sendLatest() {
+        if (ended || pendingImage==null || scheduled || outstanding.get()>=2 || !socket.isOpen())return;
+        long now=System.nanoTime();
+        long delay=nextFrame-now;
+        if(delay>500_000L) {
             scheduled=true;
-            encoder.postDelayed(drain,delay);
+            encoder.postDelayed(drain,(delay+500_000L)/1_000_000L);
             return;
         }
-        try (Image img=src.acquireLatestImage()) {
-            long now=SystemClock.elapsedRealtime();
-            if(img==null) return;
-            Image.Plane plane=img.getPlanes()[0];
-            int stride=plane.getRowStride()/plane.getPixelStride();
-            ByteBuffer data=plane.getBuffer();
-            if(stride==width) frame.copyPixelsFromBuffer(data);
-            else {
-                if(padded==null || padded.getWidth()!=stride){
-                    if(padded!=null)padded.recycle();
-                    padded=Bitmap.createBitmap(stride,height,Bitmap.Config.ARGB_8888);
+        if(nextFrame==0 || delay < -FRAME_NS)nextFrame=now;
+        nextFrame+=FRAME_NS;
+        try {
+            try (Image img=pendingImage) {
+                pendingImage=null;
+                Image.Plane plane=img.getPlanes()[0];
+                int stride=plane.getRowStride()/plane.getPixelStride();
+                ByteBuffer data=plane.getBuffer();
+                if(stride==width)frame.copyPixelsFromBuffer(data);
+                else {
+                    if(padded==null || padded.getWidth()!=stride){
+                        if(padded!=null)padded.recycle();
+                        padded=Bitmap.createBitmap(stride,height,Bitmap.Config.ARGB_8888);
+                    }
+                    padded.copyPixelsFromBuffer(data);
+                    canvas.drawBitmap(padded,0,0,null);
                 }
-                padded.copyPixelsFromBuffer(data);
-                canvas.drawBitmap(padded,0,0,null);
             }
             jpeg.reset();
-            if(frame.compress(Bitmap.CompressFormat.JPEG,78,jpeg) && !ended && socket.isOpen()) {
-                lastFrame=now;
+            if(frame.compress(Bitmap.CompressFormat.JPEG,84,jpeg) && !ended && socket.isOpen()) {
                 outstanding.incrementAndGet();
                 socket.send(jpeg.toByteArray());
             }
@@ -295,7 +357,9 @@ public final class ProjectionService extends Service {
         }
         if(displays!=null)displays.unregisterDisplayListener(rotation);
         if(encoder!=null) encoder.post(()->{
+            discardPending();
             if(virtual!=null)virtual.release();
+            if(avc!=null)avc.close();
             if(reader!=null)reader.close();
             if(projection!=null) {
                 projection.unregisterCallback(projectionEvents);

@@ -44,4 +44,6 @@ To enable remote gestures, first check 允许电脑操作手机. Android will pr
 
 Click or drag inside the PC viewer, use the wheel to scroll or press Esc to go back. The toolbar also has Home and Recents buttons. To **replace the entire contents** of an editable field, focus it on Android, type in the viewer toolbar and press Enter. Password fields, the app's own controls and permission dialogs are excluded.
 
+Android projection targets up to 1920 × 1080 or 1080 × 1920 at 30 fps. It uses the system H.264 codecs with JPEG fallback.
+
 Stop sharing from the app or notification, or close the PC viewer. Disconnect before changing direction and authorize the new session locally.

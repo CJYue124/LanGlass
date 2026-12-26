@@ -13,10 +13,11 @@ namespace LanGlass
         internal const int MaxFrame = 3 * 1024 * 1024;
         private readonly object gate = new object();
         private readonly Queue<string> actions = new Queue<string>();
-        private Bitmap latest;
+        private Bitmap latest, spare;
         private bool closed;
         public volatile bool Interactive;
         public volatile string Status = "等待手机画面…";
+        public event Action FrameReady;
 
         public void Receive(ArraySegment<byte> frame)
         {
@@ -28,16 +29,52 @@ namespace LanGlass
                 using (var jpeg = Image.FromStream(source, false, false))
                 {
                     if (jpeg.Width > 2048 || jpeg.Height > 2048) throw new FormatException();
-                    lock (gate)
-                    {
-                        if (closed) return;
-                        if (latest != null) latest.Dispose();
-                        latest = new Bitmap(jpeg);
-                    }
+                    Publish(new Bitmap(jpeg));
                 }
             }
             catch (ArgumentException) { throw new FormatException(); }
             catch (OutOfMemoryException) { throw new FormatException(); }
+        }
+
+        public Bitmap Rent(int width, int height)
+        {
+            lock (gate)
+            {
+                var image = spare;
+                spare = null;
+                if (image != null)
+                {
+                    if (image.Width == width && image.Height == height) return image;
+                    image.Dispose();
+                }
+            }
+            return new Bitmap(width,height,System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+        }
+
+        public void Recycle(Bitmap image)
+        {
+            if (image == null) return;
+            lock (gate)
+            {
+                if (!closed && spare == null && image.PixelFormat == System.Drawing.Imaging.PixelFormat.Format32bppRgb)
+                    spare = image;
+                else image.Dispose();
+            }
+        }
+
+        public void Publish(Bitmap next)
+        {
+            bool notify;
+            lock (gate)
+            {
+                if (closed) { next.Dispose(); return; }
+                notify = latest == null;
+                if (latest != null) latest.Dispose();
+                latest = next;
+            }
+            // One pending presentation at most. Never block input behind the UI.
+            var ready = FrameReady;
+            if (notify && ready != null) ready();
         }
 
         public Bitmap Take()
@@ -70,6 +107,8 @@ namespace LanGlass
                 actions.Clear();
                 if (latest != null) latest.Dispose();
                 latest = null;
+                if (spare != null) spare.Dispose();
+                spare = null;
             }
         }
     }
@@ -79,7 +118,9 @@ namespace LanGlass
         private readonly Viewer peer;
         private readonly PhoneScreen phone;
         private readonly PictureBox display = new PictureBox();
-        private readonly Timer refresh = new Timer {Interval=16};
+        private readonly Timer refresh = new Timer {Interval=180};
+        private readonly Stopwatch statistics = Stopwatch.StartNew();
+        private int samples;
         private readonly FlowLayoutPanel bar = new FlowLayoutPanel();
         private readonly TextBox text = new TextBox();
         private readonly Label info = new Label();
@@ -133,6 +174,7 @@ namespace LanGlass
             };
             KeyDown+=(s,e)=>{if (e.KeyCode==Keys.Escape) {phone.Queue("key back");e.Handled=true;}};
             refresh.Tick+=(s,e)=>RefreshPhone();
+            phone.FrameReady+=Present;
             refresh.Start();
             RefreshPhone();
         }
@@ -154,8 +196,17 @@ namespace LanGlass
             bar.Controls.Add(b);
         }
 
+        private void Present()
+        {
+            // Rendering is driven by incoming frames. The timer handles idle
+            // sessions, status changes and disconnects only.
+            try { if (IsHandleCreated && !IsDisposed) BeginInvoke((Action)RefreshPhone); }
+            catch (InvalidOperationException) { }
+        }
+
         private void RefreshPhone()
         {
+            if (IsDisposed || Disposing) return;
             if (peer.State != Phase.Approved) {Close();return;}
             bar.Visible=phone.Interactive;
             display.Cursor=phone.Interactive ? Cursors.Hand : Cursors.Default;
@@ -165,8 +216,17 @@ namespace LanGlass
                 var old=display.Image;
                 if (old != null && old.Size != next.Size) start=null;
                 display.Image=next;
-                if (old != null) old.Dispose();
+                phone.Recycle(old as Bitmap);
                 shown++;
+                samples++;
+                peer.Width=next.Width;
+                peer.Height=next.Height;
+            }
+            if (statistics.ElapsedMilliseconds>=1000)
+            {
+                peer.Fps=(int)Math.Round(samples*1000.0/statistics.ElapsedMilliseconds);
+                samples=0;
+                statistics.Restart();
             }
             string hint = phone.Interactive ? "点击或拖动操作手机 · 滚轮滑动 · Esc 返回" : "仅观看 · 关闭窗口即可断开";
             info.Text = shown==0 ? "等待 Android 授权投屏…" : phone.Status.Length>0 ? phone.Status : hint;
@@ -220,6 +280,7 @@ namespace LanGlass
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
+            phone.FrameReady-=Present;
             refresh.Dispose();
             if (display.Image!=null) display.Image.Dispose();
             if (peer.State == Phase.Approved) peer.Dispose();

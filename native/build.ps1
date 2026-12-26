@@ -31,7 +31,7 @@ foreach ($shader in @('Triangle','Reduce')) {
     & "$kit\bin\$sdk\x64\fxc.exe" /nologo /O3 /Qstrip_debug /Qstrip_reflect /E $shader /T $target /Fh "$work\$shader.h" /Vn $name native\Scale.hlsl
     if ($LASTEXITCODE) { throw 'Shader build failed' }
 }
-& "$tools\cl.exe" /nologo /O2 /MT /GL /W4 /EHsc /utf-8 /std:c++17 /LD /DUNICODE /D_UNICODE /DNOMINMAX /Fo:"$work\Desktop.obj" native\Desktop.cpp `
-    /link /OUT:"$bin\LanGlass.Video.dll" /IMPLIB:"$work\Video.lib" /OPT:REF /OPT:ICF /LTCG /DYNAMICBASE /NXCOMPAT d3d11.lib dxgi.lib user32.lib
+& "$tools\cl.exe" /nologo /O2 /MT /GL /W4 /EHsc /utf-8 /std:c++17 /LD /DUNICODE /D_UNICODE /DNOMINMAX /Fo"$work\\" native\Desktop.cpp native\Avc.cpp `
+    /link /OUT:"$bin\LanGlass.Video.dll" /IMPLIB:"$work\Video.lib" /OPT:REF /OPT:ICF /LTCG /DYNAMICBASE /NXCOMPAT d3d11.lib dxgi.lib user32.lib ole32.lib mfplat.lib mfuuid.lib wmcodecdspuuid.lib strmiids.lib
 if ($LASTEXITCODE) { throw 'Native build failed' }
 Get-Item -LiteralPath "$bin\LanGlass.Video.dll" | Select-Object Name,Length

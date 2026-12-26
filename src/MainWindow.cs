@@ -280,7 +280,7 @@ namespace LanGlass
                 detail = "请核对设备，" + Math.Max(0, Pairing.RequestSeconds - (int)current.Waiting.Elapsed.TotalSeconds) + " 秒后请求失效";
             if (state == Phase.Approved)
                 detail = current.Sharing.Elapsed.ToString(@"hh\:mm\:ss") +
-                    (filesOnly || isCast ? "" : current.Height > 0 ? "     " + current.Width + " × " + current.Height +
+                    (filesOnly ? "" : current.Height > 0 ? "     " + current.Width + " × " + current.Height +
                         (current.Fps > 0 ? "     " + current.Fps + " FPS" : "") : "     正在采集桌面…");
             if (nextJob != null && (filesOnly || transfer || nextJob.Summary != "请选择文件，或等待对方发送。"))
                 detail = !transfer ? nextJob.Summary :

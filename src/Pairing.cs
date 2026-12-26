@@ -189,6 +189,11 @@ namespace LanGlass
 
         private static void RunPhone(ViewSocket socket, Viewer peer)
         {
+            using (var decoder = new AvcDecoder()) RunPhone(socket,peer,decoder);
+        }
+
+        private static void RunPhone(ViewSocket socket, Viewer peer, AvcDecoder decoder)
+        {
             var screen = peer.Phone;
             socket.Text(screen.Interactive ? "cast-ready control" : "cast-ready view");
             var timer = Stopwatch.StartNew();
@@ -206,7 +211,11 @@ namespace LanGlass
                 lastData = timer.ElapsedMilliseconds;
                 if (message == null)
                 {
-                    screen.Receive(bytes);
+                    if (bytes.Count > 0 && bytes.Array[bytes.Offset] == (byte)'V')
+                    {
+                        if (!decoder.Decode(bytes,screen)) socket.Text("video jpeg");
+                    }
+                    else screen.Receive(bytes);
                     if (screen.Status == "等待手机画面…") screen.Status = "";
                     socket.Text("ack");
                 }
