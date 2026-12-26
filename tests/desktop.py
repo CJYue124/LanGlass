@@ -1,5 +1,9 @@
 """Windows GUI test helpers. Operate only on windows owned by our child process."""
 import ctypes as c
+import hashlib
+import socket
+import ssl
+from urllib.parse import urlsplit
 from ctypes import wintypes as w
 import os
 from pathlib import Path
@@ -93,6 +97,24 @@ class App:
                 return result.text
         return wait_for(decode)
 
+    def verify_tls(self):
+        # Match the peer against the *local program window* before using its
+        # self-signed certificate as the only trust anchor in this connection.
+        url = urlsplit(self.url)
+        assert url.scheme == 'https'
+        addr = (url.hostname, url.port)
+        pem = ssl.get_server_certificate(addr, timeout=5)
+        fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest().upper()
+        labels = windows(self.pid, self.hwnd)
+        assert any(fingerprint[:16] in label.replace(' ', '') for label in labels), 'Wrong desktop certificate'
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.load_verify_locations(cadata=pem)
+        with socket.create_connection(addr, timeout=5) as conn:
+            with ctx.wrap_socket(conn, server_hostname=url.hostname) as tls:
+                assert tls.version() in ('TLSv1.2', 'TLSv1.3')
+                print('Verified local certificate and IP address over', tls.version())
+        return fingerprint
+
     def click(self, title):
         btn = wait_for(lambda: windows(self.pid, self.hwnd).get(title))
         user.SendMessageW(btn, 0xF5, 0, 0)  # BM_CLICK
@@ -113,4 +135,5 @@ if __name__ == '__main__':
     with App(Path(sys.argv[1]) if len(sys.argv) > 1 else None) as app:
         time.sleep(.3)
         snapshot(app.hwnd).save(WORK / "window.png")
-        print("Desktop QR OK", app.url.split('#')[0])
+        app.verify_tls()
+        print("Desktop QR OK")

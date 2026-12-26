@@ -5,6 +5,9 @@ using System.Linq;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Net.Security;
+using System.Security.Authentication;
+using System.Threading.Tasks;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
@@ -64,6 +67,7 @@ namespace LanGlass
     {
         public readonly LanAddress Address;
         public readonly string Url;
+        public readonly LanIdentity Identity;
         public readonly Pairing Pairing = new Pairing();
         private readonly TcpListener listener;
         private readonly HashSet<TcpClient> clients = new HashSet<TcpClient>();
@@ -73,6 +77,7 @@ namespace LanGlass
         public LocalServer(LanAddress address)
         {
             Address = address;
+            Identity = new LanIdentity(address.IP);
             for (int port = 47321; ; port++)
             {
                 listener = new TcpListener(address.IP, port);
@@ -82,10 +87,10 @@ namespace LanGlass
                 {
                     listener.Stop();
                     if (port >= 47330 || (ex.SocketErrorCode != SocketError.AddressAlreadyInUse &&
-                        ex.SocketErrorCode != SocketError.AccessDenied)) throw;
+                        ex.SocketErrorCode != SocketError.AccessDenied)) { Identity.Dispose(); throw; }
                 }
             }
-            Url = "http://" + listener.LocalEndpoint;
+            Url = "https://" + listener.LocalEndpoint;
             new Thread(Listen) { IsBackground = true, Name = "LAN listener" }.Start();
         }
 
@@ -116,26 +121,30 @@ namespace LanGlass
 
         private void Serve(TcpClient client, IPAddress peer)
         {
+            SslStream stream = null;
             try
             {
-                NetworkStream stream;
                 lock (clients)
                 {
                     if (stopped) return;
                     client.NoDelay = true;
                     client.ReceiveTimeout = 4000;
                     client.SendTimeout = 3000;
-                    stream = client.GetStream();
+                    stream = new SslStream(client.GetStream(), false);
                 }
+                // No HTTP fallback. Protect even the initial request and PIN.
+                const SslProtocols tls13 = (SslProtocols)12288;
+                stream.AuthenticateAsServer(Identity.Certificate, false, SslProtocols.Tls12 | tls13, false);
+                if (!stream.IsEncrypted || (stream.SslProtocol != SslProtocols.Tls12 && stream.SslProtocol != tls13)) return;
                 Dictionary<string, string> headers;
                 string path = ReadRequest(stream, out headers);
-                if (stopped || headers["Host"] != Url.Substring(7)) return;
+                if (stopped || headers["Host"] != Url.Substring(8)) return;
                 if (path == "/view")
                 {
                     if (headers["Origin"] != Url || !headers["Upgrade"].Equals("websocket", StringComparison.OrdinalIgnoreCase)
                         || !headers["Connection"].Split(',').Any(v => v.Trim().Equals("upgrade", StringComparison.OrdinalIgnoreCase))
                         || headers["Sec-WebSocket-Version"] != "13") return;
-                    var socket = new ViewSocket(client, stream, headers["Sec-WebSocket-Key"]);
+                    var socket = new ViewSocket(stream, headers["Sec-WebSocket-Key"]);
                     string agent;
                     headers.TryGetValue("User-Agent", out agent);
                     Pairing.Handle(socket, peer.ToString(), agent ?? "");
@@ -162,12 +171,14 @@ namespace LanGlass
                     Write(stream, "HTTP/1.1 200 OK\r\nContent-Type: " + type + "; charset=utf-8\r\nContent-Length: " +
                         file.Length + "\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n" +
                         "X-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; script-src 'self'; " +
-                        "style-src 'self'; img-src 'self' blob:; connect-src ws://" + Url.Substring(7) +
+                        "style-src 'self'; img-src 'self' blob:; connect-src wss://" + Url.Substring(8) +
                         "; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\nConnection: close\r\n\r\n");
                     file.CopyTo(stream);
                 }
             }
             catch (IOException) { }
+            catch (AuthenticationException) { }
+            catch (CryptographicException) { }
             catch (SocketException) { }
             catch (ObjectDisposedException) { }
             catch (InvalidOperationException) { }
@@ -175,12 +186,17 @@ namespace LanGlass
             catch (KeyNotFoundException) { }
             finally
             {
-                lock (clients) clients.Remove(client);
                 client.Close();
+                if (stream != null) stream.Dispose();
+                lock (clients)
+                {
+                    clients.Remove(client);
+                    if (stopped && clients.Count == 0) Identity.Dispose();
+                }
             }
         }
 
-        private static string ReadRequest(NetworkStream stream, out Dictionary<string, string> headers)
+        private static string ReadRequest(Stream stream, out Dictionary<string, string> headers)
         {
             // The browser has to wait for the upgrade response before sending the first message.
             byte[] bytes = new byte[8192];
@@ -217,26 +233,29 @@ namespace LanGlass
 
         public void Dispose()
         {
+            if (stopped) return;
             stopped = true;
             Pairing.Stop();
             listener.Stop();
             lock (clients)
+            {
                 foreach (var c in clients) c.Close();
+                if (clients.Count == 0) Identity.Dispose();
+            }
         }
     }
 
     // RFC 6455 with bounded text commands and explicit limits for binary data.
     internal sealed class ViewSocket
     {
-        private readonly Socket socket;
-        private readonly NetworkStream stream;
+        private readonly Stream stream;
+        private readonly byte[] first = new byte[1];
+        private Task<int> pending;
         private readonly byte[] buffer = new byte[131];
 
-        public ViewSocket(TcpClient client, NetworkStream stream, string key)
+        public ViewSocket(Stream stream, string key)
         {
             if (key.Length != 24 || Convert.FromBase64String(key).Length != 16) throw new FormatException();
-            socket = client.Client;
-            if (socket == null) throw new ObjectDisposedException("socket");
             this.stream = stream;
             using (var sha = SHA1.Create())
             {
@@ -246,13 +265,29 @@ namespace LanGlass
             }
         }
 
-        public bool Readable(int microseconds) { return socket.Poll(microseconds, SelectMode.SelectRead); }
+        // TLS may have another decrypted message buffered even if TCP is quiet.
+        public bool Readable(int microseconds)
+        {
+            if (pending == null) pending = stream.ReadAsync(first, 0, 1);
+            if (pending.IsCompleted) return true;
+            if (microseconds == 0) return false;
+            try { return pending.Wait((microseconds+999)/1000); }
+            catch (AggregateException ex) { throw new IOException("Connection closed", ex.GetBaseException()); }
+        }
 
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
         private byte[] payload = new byte[4096];
 
         private void ReadExactly(byte[] dest, int offset, int size)
         {
+            if (pending != null)
+            {
+                int n = pending.GetAwaiter().GetResult();
+                pending = null;
+                if (n == 0) throw new EndOfStreamException();
+                dest[offset++] = first[0];
+                size--;
+            }
             var timer = System.Diagnostics.Stopwatch.StartNew();
             while (size > 0)
             {

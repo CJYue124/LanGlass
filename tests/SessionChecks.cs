@@ -6,6 +6,10 @@ using System.Drawing.Imaging;
 using System.IO;
 using System.Net;
 using System.Net.WebSockets;
+using System.Net.Sockets;
+using System.Net.Security;
+using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading;
 using LanGlass;
@@ -32,7 +36,7 @@ internal static class SessionChecks
         var client = new ClientWebSocket();
         client.Options.Proxy = null;
         client.Options.SetRequestHeader("Origin", server.Url);
-        client.ConnectAsync(new Uri(server.Url.Replace("http://", "ws://") + "/view"), Timeout.Token).Wait();
+        client.ConnectAsync(new Uri(server.Url.Replace("https://", "wss://") + "/view"), Timeout.Token).Wait();
         Send(client, "pair " + pin + " " + mode);
         return client;
     }
@@ -60,6 +64,29 @@ internal static class SessionChecks
     {
         Check(SpinWait.SpinUntil(() => Pair.Active == null, 2500), "Session did not end");
         Check(Pair.Code != previous, "Pairing code not renewed");
+    }
+
+    private static void TestTransport()
+    {
+        var address = new Uri(server.Url);
+        Check(address.Scheme == "https", "Unexpected unencrypted address");
+        using (var key = server.Identity.Certificate.GetRSAPublicKey())
+            Check(key != null && key.KeySize >= 2048, "Wrong TLS identity");
+        using (var client = new TcpClient(address.Host, address.Port))
+        using (var tls = new SslStream(client.GetStream(), false,
+            (s, cert, chain, errors) => cert != null && LanIdentity.Hash(cert) == server.Identity.Fingerprint))
+        {
+            tls.AuthenticateAsClient(address.Host, null, SslProtocols.Tls12, false);
+            Check(tls.IsEncrypted && tls.IsAuthenticated, "Unauthenticated TLS transport");
+        }
+        using (var plain = new TcpClient(address.Host, address.Port))
+        {
+            plain.ReceiveTimeout = 6000;
+            Stream stream = plain.GetStream();
+            LocalServer.Write(stream, "GET / HTTP/1.1\r\nHost: " + address.Authority + "\r\n\r\n");
+            try { Check(stream.ReadByte() != 'H', "HTTP fallback exposed"); }
+            catch (IOException) { } // connection reset before an HTTP response
+        }
     }
 
     private static void TestConnections()
@@ -238,6 +265,11 @@ internal static class SessionChecks
             var local = new LanAddress { IP=IPAddress.Loopback, Mask=IPAddress.Parse("255.0.0.0"), Name="Local" };
             using (server = new LocalServer(local))
             {
+                // This isolated process trusts only the exact temporary loopback certificate.
+                ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+                ServicePointManager.ServerCertificateValidationCallback = (s, cert, chain, errors) =>
+                    cert != null && LanIdentity.Hash(cert) == server.Identity.Fingerprint;
+                TestTransport();
                 TestConnections();
                 TestFiles(folder);
                 TestDownloads(folder);
@@ -255,6 +287,7 @@ internal static class SessionChecks
             File.Delete(Path.Combine(folder,"中文 file.bin"));
             File.Delete(Path.Combine(folder,"empty.txt"));
             Directory.Delete(folder);
+            ServicePointManager.ServerCertificateValidationCallback = null;
             Timeout.Dispose();
         }
     }

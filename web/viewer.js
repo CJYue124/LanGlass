@@ -212,6 +212,42 @@ async function draw(ws, data, patch) {
   }
 }
 
+// In the Android app a pinned native TLS socket serves the packaged page.
+// Binary chunks keep their network order even when reading a selected file is async.
+let linkId = 0;
+function appSocket() {
+  const link = window.LanGlassLink, id = ++linkId;
+  let uploads = Promise.resolve();
+  const ws = {
+    readyState:0,
+    send(data) {
+      if (typeof data === 'string') return link.send(id,data,false);
+      uploads = uploads.then(async () => {
+        const bytes = new Uint8Array(await data.arrayBuffer());
+        if (ws.readyState === 1) link.send(id,btoa(String.fromCharCode(...bytes)),true);
+      }).catch(() => { if (ws === socket) finish('无法读取文件，连接已结束',true); });
+    },
+    close() {
+      if (ws.readyState === 3) return;
+      ws.readyState = 3;
+      link.close(id);
+    }
+  };
+  window.lanEvent = (session,kind,value) => {
+    if (session !== id || ws !== socket || ws.readyState === 3) return;
+    if (kind === 'open') {ws.readyState = 1; ws.onopen();}
+    else if (kind === 'close') {ws.close(); ws.onclose();}
+    else if (kind === 'text') ws.onmessage({data:value});
+    else if (kind === 'binary') {
+      const s=atob(value), bytes=new Uint8Array(s.length);
+      for (let i=0;i<s.length;i++) bytes[i]=s.charCodeAt(i);
+      ws.onmessage({data:bytes.buffer});
+    }
+  };
+  Promise.resolve().then(()=>{ if (ws===socket) link.open(id); });
+  return ws;
+}
+
 function connect(pin) {
   if (socket || !/^\d{6}$/.test(pin)) return;
   code.value = '';
@@ -220,7 +256,8 @@ function connect(pin) {
   byId('cancel').hidden = false;
   statusText('正在连接', '正在向电脑发送请求…');
   try {
-    socket = new WebSocket('ws://' + location.host + '/view');
+    if (location.protocol !== 'https:') throw new Error('HTTPS required');
+    socket = window.LanGlassLink ? appSocket() : new WebSocket('wss://' + location.host + '/view');
   } catch {
     finish('连接失败，请使用电脑上显示的局域网地址', true);
     return;
@@ -311,7 +348,7 @@ function readLink() {
   history.replaceState(null, '', location.pathname);
   code.value = match[1];
   code.oninput();
-  statusText('连接电脑', '扫码成功，请选择连接方式');
+  statusText('连接电脑', '已填入配对码，请选择连接方式');
 }
 window.addEventListener('hashchange', readLink);
 readLink();

@@ -71,7 +71,7 @@ public final class MainActivity extends Activity {
         pin.setLetterSpacing(.14f);
         add(idle,host,14);
         add(idle,pin,10);
-        add(idle,button("连接电脑  ·  控制、观看或传文件",TEAL,Color.WHITE,v->connect()),16);
+        add(idle,button("连接电脑  ·  控制、观看或传文件",TEAL,Color.WHITE,v->checkPeer(false)),16);
         View line=new View(this);
         line.setBackgroundColor(0xffdeebeb);
         LinearLayout.LayoutParams divider=new LinearLayout.LayoutParams(-1,dp(1));
@@ -92,14 +92,14 @@ public final class MainActivity extends Activity {
             }
         });
         add(idle,allow,10);
-        add(idle,button("把手机投到电脑",0xffe3f5f0,TEAL,v->project()),4);
+        add(idle,button("把手机投到电脑",0xffe3f5f0,TEAL,v->checkPeer(true)),4);
         active=column();
         active.setVisibility(View.GONE);
         add(panel,active,0);
         revoke=button("停止控制，保留投屏",0xffe3f5f0,TEAL,v->ProjectionService.revoke());
         add(active,revoke,18);
         add(active,button("停止投屏",0xffbc403b,Color.WHITE,v->stopService(new Intent(this,ProjectionService.class))),12);
-        TextView notice=label("传输未加密，请仅在可信局域网使用",12,SOFT);
+        TextView notice=label("TLS 加密传输 · 首次连接请核对电脑指纹",12,SOFT);
         notice.setGravity(Gravity.CENTER);
         add(panel,notice,16);
         setContentView(scroll);
@@ -136,7 +136,7 @@ public final class MainActivity extends Activity {
 
     static String endpoint(String input) {
         if (input==null) return null;
-        String address=input.trim().replaceFirst("^http://","").replaceFirst("/$","");
+        String address=input.trim().replaceFirst("^https?://","").replaceFirst("/$","");
         if (!address.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}(:[0-9]{5})?")) return null;
         String[] pair=address.split(":");
         String[] ip=pair[0].split("\\.");
@@ -160,8 +160,56 @@ public final class MainActivity extends Activity {
         return true;
     }
 
-    private void connect() {
-        if (!validate() || waiting || ProjectionService.active()) return;
+    private void checkPeer(boolean cast) {
+        if (waiting || ProjectionService.active() || !validate())return;
+        waiting=true;
+        status.setText("正在核对电脑证书…");
+        final String address=pairingHost;
+        new Thread(()->{
+            try {
+                String hash=SecureLink.fingerprint(SecureLink.inspect(address));
+                runOnUiThread(()->{
+                    if (isFinishing() || isDestroyed())return;
+                    if(!host.getText().toString().equals(address) || !pin.getText().toString().equals(pairingPin)){
+                        waiting=false;
+                        status.setText("配对信息有变，请重试");
+                        return;
+                    }
+                    String old=SecureLink.peers(this).getString(address,null);
+                    if(hash.equals(old)){verified(cast);return;}
+                    StringBuilder display=new StringBuilder();
+                    for(int i=0;i<hash.length();i+=4) {
+                        if(i!=0)display.append(i%16==0?"\n":"  ");
+                        display.append(hash.substring(i,i+4));
+                    }
+                    String hint=(old==null?"首次连接":"证书已变更，请重新确认")+"  "+address+
+                        "\n\n请点击电脑窗口下方的指纹，核对完整 SHA-256。\n\n"+display+
+                        "\n\n不一致请取消。确认后将记住这台电脑的证书。";
+                    new AlertDialog.Builder(this).setTitle("核对电脑身份").setMessage(hint)
+                        .setPositiveButton("核对一致",(d,i)->{
+                            SecureLink.peers(this).edit().putString(address,hash).apply();
+                            verified(cast);
+                        }).setNegativeButton("取消",(d,i)->cancelCheck()).setOnCancelListener(d->cancelCheck()).show();
+                });
+            } catch(Exception e) {
+                runOnUiThread(()->{
+                    waiting=false;
+                    status.setText("无法核对证书，请检查网络、时间和电脑端版本");
+                });
+            }
+        },"LanGlass TLS").start();
+    }
+
+    private void cancelCheck(){
+        waiting=false;
+        status.setText("已取消连接，未发送配对码");
+    }
+
+    private void verified(boolean cast) {
+        waiting=false;
+        if (ProjectionService.active())return;
+        status.setText("已核对电脑证书 · TLS 加密");
+        if(cast){project();return;}
         // Viewing the PC never needs accessibility access on this device.
         allow.setChecked(false);
         TouchService.release();
@@ -170,7 +218,6 @@ public final class MainActivity extends Activity {
         pairingPin=null;
     }
     private void project() {
-        if (!validate() || waiting || ProjectionService.active()) return;
         wantsControl=allow.isChecked() && TouchService.available();
         String message="接收电脑  "+pairingHost+"\n\n"+(wantsControl ?
             "电脑可看到完整屏幕，并能点按、滑动、返回或替换输入框文字。":"电脑仅可看到完整屏幕，不能操作手机。")+

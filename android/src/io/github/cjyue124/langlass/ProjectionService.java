@@ -121,7 +121,7 @@ public final class ProjectionService extends Service {
 
     private void connect(String pin) {
         lastMessage=SystemClock.elapsedRealtime();
-        socket=new WebSocketClient(URI.create("ws://"+host+"/view")){
+        socket=new WebSocketClient(URI.create("wss://"+host+"/view")){
             @Override public void onOpen(ServerHandshake response) {
                 send("pair "+pin+(requested?" cast-control":" cast"));
             }
@@ -129,9 +129,8 @@ public final class ProjectionService extends Service {
             @Override public void onClose(int code,String reason,boolean remote) { main.post(()->end("连接已结束，请重新配对")); }
             @Override public void onError(Exception e) { main.post(()->end("无法连接，请检查电脑端和网络")); }
         };
-        socket.addHeader("Origin","http://"+host);
-        socket.addHeader("User-Agent","Android LanGlass");
-        socket.setTcpNoDelay(true);
+        try { SecureLink.configure(this,socket,host); }
+        catch(Exception e) { end("无法建立加密连接，请重新核对证书"); return; }
         socket.connect();
         main.postDelayed(timeout,2000);
     }

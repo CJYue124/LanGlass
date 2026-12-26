@@ -4,11 +4,20 @@
 
 ## Connect
 
-Keep the devices on the same IPv4 subnet. Open the PC app and scan its QR code. You can also enter the entire address shown on the PC, including `http://` and the port, then type the six-digit code. The PC can switch network adapters in the lower left of its window.
+Keep the devices on the same IPv4 subnet. Open the PC app and scan its QR code. You can also enter the entire address shown on the PC, including `https://` and the port, then type the six-digit code. The PC can switch network adapters in the lower left of its window.
 
 Choose control (控制电脑), view only (仅观看) or file transfer (传文件). Approve only requests you initiated. The request expires after 45 seconds. Codes change every five minutes while idle and after each connection.
 
-Use a trusted LAN. HTTP and WebSocket traffic is unencrypted. Close sensitive windows and hide notifications before sharing. Never expose the listening port to the internet.
+Use a trusted LAN. Close sensitive windows and hide notifications before sharing. Never expose the listening port to the internet.
+
+## Verify the PC certificate
+
+Version 0.5 uses HTTPS and encrypted WebSockets for pairing, video, controls and files. Update both apps together. Older plaintext connections are not supported.
+
+The PC generates its own certificate for the selected IP address. Windows protects the private key under your user account. Click the fingerprint at the bottom right of the PC window to see the full SHA-256 value.
+
+- The Android app asks you to compare fingerprints before sending a pairing code to a new or changed certificate. Accept only a match. The app remembers the certificate.
+- A browser may warn that the certificate is self-signed. Compare the full fingerprint in the browser's certificate details with the one shown on the PC. Cancel if you cannot check it or the values differ. On Android you can enter the address and code directly in the app. No root installation or changes to system trust are needed.
 
 ## Control Windows
 

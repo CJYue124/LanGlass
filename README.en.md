@@ -10,6 +10,6 @@ Control a Windows desktop or transfer files from your phone's browser over a loc
 2. Scan the QR code on your phone. Choose control (控制电脑), view only (仅观看) or file transfer (传文件).
 3. Approve the request on the PC. To share in the other direction, choose 把手机投到电脑 in the Android app and approve screen sharing on the phone.
 
-> Use a trusted LAN. Traffic is unencrypted, and sharing includes the entire screen. Either device can disconnect.
+> Connections use TLS. [Verify the PC certificate](docs/guide.en.md#verify-the-pc-certificate) on first use. Sharing includes the entire screen.
 
 [User guide](docs/guide.en.md) · [Build and contribute](docs/development.md) · [GPL-3.0](LICENSE)

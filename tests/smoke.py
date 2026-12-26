@@ -98,7 +98,9 @@ def run(p, engine, exe):
     browser = (p.chromium.launch(channel='chrome', headless=True, args=['--no-proxy-server'])
                if engine=='chrome' else p.webkit.launch(headless=True))
     print(engine, browser.version)
-    context = browser.new_context(viewport=PORTRAIT, is_mobile=True, has_touch=True,
+    # Disposable test context. Only access the desktop whose local certificate
+    # is verified below. Nothing is installed in Windows or a browser profile.
+    context = browser.new_context(viewport=PORTRAIT, is_mobile=True, has_touch=True, ignore_https_errors=True,
         user_agent=('Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/134 Mobile'
                     if engine=='chrome' else 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1'))
     page = context.new_page()
@@ -130,6 +132,8 @@ def run(p, engine, exe):
         proc = psutil.Process(app.pid)
         assert base.split('/')[2].split(':')[0] in {
             a.address for addresses in psutil.net_if_addrs().values() for a in addresses}
+        app.verify_tls()
+        context.route('**/*', lambda route: route.continue_() if route.request.url.startswith(base) else route.abort())
         page.goto(base)
         page.wait_for_timeout(850)
         mem = proc.memory_info()
@@ -208,7 +212,7 @@ def run(p, engine, exe):
         if engine == 'chrome':
             # Request, then stop responding to the host without closing the socket.
             page.evaluate("""pin=>{
-                const ws = new WebSocket("ws://"+location.host+"/view");
+                const ws = new WebSocket("wss://"+location.host+"/view");
                 window.events=[];
                 ws.onopen = ()=>ws.send("pair "+pin);
                 ws.onmessage = ev => events.push(typeof ev.data=='string'?ev.data:'frame');

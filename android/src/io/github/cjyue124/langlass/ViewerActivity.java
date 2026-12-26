@@ -12,6 +12,11 @@ import java.io.OutputStream;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
+import java.net.URI;
+import java.nio.ByteBuffer;
+import org.java_websocket.client.WebSocketClient;
+import org.java_websocket.handshake.ServerHandshake;
+import org.json.JSONObject;
 
 // Serve only APK assets. The JS bridge is never exposed to HTML from a remote PC.
 // A single WebSocket is the only network resource used by the embedded page.
@@ -20,6 +25,7 @@ public final class ViewerActivity extends Activity {
     private WebView browser;
     private ValueCallback<Uri[]> callback;
     private String base;
+    private final Link link = new Link();
     private final Receiver receiver = new Receiver();
 
     @Override protected void onCreate(Bundle state) {
@@ -27,7 +33,7 @@ public final class ViewerActivity extends Activity {
         String host=MainActivity.endpoint(getIntent().getStringExtra("host"));
         String code=getIntent().getStringExtra("code");
         if (host==null || code==null || !code.matches("[0-9]{6}")) {finish();return;}
-        base="http://"+host;
+        base="https://"+host;
         browser=new WebView(this);
         WebSettings s=browser.getSettings();
         s.setJavaScriptEnabled(true);
@@ -45,7 +51,7 @@ public final class ViewerActivity extends Activity {
                     if (Arrays.asList("index.html","viewer.css","viewer.js","gestures.js","files.js").contains(name)) {
                         Map<String,String> headers=new HashMap<>();
                         headers.put("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self'; "+
-                            "img-src 'self' blob:; connect-src ws://"+host+"; base-uri 'none'; form-action 'none'");
+                            "img-src 'self' blob:; connect-src 'none'; base-uri 'none'; form-action 'none'");
                         String type=name.endsWith("js")?"text/javascript":name.endsWith("css")?"text/css":"text/html";
                         try {
                             return new WebResourceResponse(type,"utf-8",200,"OK",headers,getAssets().open(name));
@@ -72,6 +78,7 @@ public final class ViewerActivity extends Activity {
             }
         });
         browser.addJavascriptInterface(receiver,"LanGlassSave");
+        browser.addJavascriptInterface(link,"LanGlassLink");
         setContentView(browser);
         MainActivity.fitInsets(browser);
         browser.loadUrl(base+"/#code="+code);
@@ -96,6 +103,61 @@ public final class ViewerActivity extends Activity {
             Uri uri=result==RESULT_OK && data!=null?data.getData():null;
             receiver.location(uri);
         }
+    }
+
+    // The bundled page cannot initiate arbitrary network requests. Native TLS
+    // sockets are tied to the one confirmed host. Ignore late events on reconnect.
+    private final class Link {
+        private volatile WebSocketClient client;
+        private int current;
+        private boolean disposed;
+
+        private void event(WebSocketClient sender,int id,String kind,String data){
+            runOnUiThread(()->{
+                if(client==sender && !isFinishing() && !isDestroyed())
+                    browser.evaluateJavascript("window.lanEvent("+id+",'"+kind+"',"+data+")",null);
+            });
+        }
+        @JavascriptInterface public synchronized void open(int id) {
+            if(disposed)return;
+            shutdown();
+            current=id;
+            String host=base.substring(8);
+            client=new WebSocketClient(URI.create("wss://"+host+"/view")){
+                @Override public void onOpen(ServerHandshake response){event(this,id,"open","null");}
+                @Override public void onMessage(String text){event(this,id,"text",JSONObject.quote(text));}
+                @Override public void onMessage(ByteBuffer bytes){
+                    if(bytes.remaining()>8*1024*1024){close();return;}
+                    String b64;
+                    if(bytes.hasArray())
+                        b64=Base64.encodeToString(bytes.array(),bytes.arrayOffset()+bytes.position(),bytes.remaining(),Base64.NO_WRAP);
+                    else {
+                        byte[] copy=new byte[bytes.remaining()];
+                        bytes.get(copy);
+                        b64=Base64.encodeToString(copy,Base64.NO_WRAP);
+                    }
+                    event(this,id,"binary","'"+b64+"'");
+                }
+                @Override public void onClose(int code,String reason,boolean remote){event(this,id,"close","null");}
+                @Override public void onError(Exception e){event(this,id,"close","null");}
+            };
+            try { SecureLink.configure(ViewerActivity.this,client,host); client.connect(); }
+            catch(Exception e){event(client,id,"close","null");}
+        }
+        @JavascriptInterface public synchronized void send(int id,String data,boolean binary) {
+            if(client==null || current!=id || data==null || data.length()>44000)return;
+            try {
+                if(binary)client.send(Base64.decode(data,Base64.NO_WRAP));
+                else client.send(data);
+            } catch(RuntimeException e) {event(client,id,"close","null");}
+        }
+        @JavascriptInterface public synchronized void close(int id){if(current==id)shutdown();}
+        private void shutdown(){
+            WebSocketClient ws=client;
+            client=null;
+            if(ws!=null) ws.close();
+        }
+        synchronized void dispose(){disposed=true;shutdown();}
     }
 
     private final class Receiver {
@@ -163,8 +225,10 @@ public final class ViewerActivity extends Activity {
 
     @Override protected void onDestroy() {
         if (callback!=null) callback.onReceiveValue(null);
+        link.dispose();
         receiver.close();
         if (browser!=null) {
+            browser.removeJavascriptInterface("LanGlassLink");
             browser.removeJavascriptInterface("LanGlassSave");
             browser.stopLoading();
             browser.destroy();

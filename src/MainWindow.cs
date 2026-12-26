@@ -21,7 +21,7 @@ namespace LanGlass
         private readonly Timer timer = new Timer { Interval = 180 };
         private readonly ToolTip tip = new ToolTip { InitialDelay = 300 };
         private readonly Button copy, refresh, choose, allow, deny, end, retry, viewOnly, revoke;
-        private readonly Button sendFiles, receiveFile, cancelFile;
+        private readonly Button sendFiles, receiveFile, cancelFile, certificate;
         private FileLink.Job job;
         private bool choosingFile;
         private PhoneWindow phoneWindow;
@@ -70,6 +70,7 @@ namespace LanGlass
             ClientSize = new Size(Px(668), Px(418));
 
             choose = ActionButton("", "切换局域网", 22, 367, 172, 33, BackColor, Muted, PickNetwork);
+            certificate = ActionButton("", "查看 TLS 证书指纹", 281, 367, 365, 33, BackColor, Teal, ShowCertificate);
             copy = ActionButton("\uE8C8", "复制地址", 574, 193, 36, 34, Color.White, Teal, CopyUrl);
             refresh = ActionButton("\uE72C", "更换配对码", 574, 274, 36, 34, Color.White, Teal,
                 delegate { if (server != null) server.Pairing.Renew(); UpdateState(); });
@@ -133,6 +134,18 @@ namespace LanGlass
                 viewer.Grant(decision == Phase.Approved);
             else if (server != null) server.Pairing.Decide(viewer, decision);
             UpdateState();
+        }
+
+        private void ShowCertificate(object sender, EventArgs e)
+        {
+            if (server == null) return;
+            var id = server.Identity;
+            string lines = String.Join("\n", Enumerable.Range(0, 4).Select(i =>
+                String.Join("  ", Enumerable.Range(i*4, 4).Select(j => id.Fingerprint.Substring(j*4, 4)))));
+            MessageBox.Show(this, server.Url + "\n\n本机自签名证书的 SHA-256 指纹\n\n" + lines +
+                "\n\n请在首次连接时与手机显示的指纹核对。\n指纹不一致时，请取消连接。\n" +
+                (id.Saved ? "证书保存在当前 Windows 账户下。" : "本次使用临时证书，重启后需重新核对。"),
+                "核对加密连接", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 
         private void CopyUrl(object sender, EventArgs e)
@@ -243,6 +256,7 @@ namespace LanGlass
                 problem = "连接 Wi-Fi 或有线局域网后，将自动重试。";
             }
             catch (NetworkInformationException) { Disconnect(); problem = "无法读取网络信息，请检查网络连接。"; }
+            catch (System.Security.Cryptography.CryptographicException) { Disconnect(); problem = "无法创建 TLS 证书，请检查 Windows 加密服务。"; }
             catch (SocketException) { Disconnect(); problem = "无法监听本地地址，请检查网络或端口占用。"; }
             UpdateState();
             Invalidate();
@@ -307,6 +321,10 @@ namespace LanGlass
                 }
             }
             copy.Visible = refresh.Visible = code != null;
+            certificate.Visible = server != null;
+            if (server != null)
+                certificate.Text = "TLS 加密   ·   指纹  " + String.Join(" ", Enumerable.Range(0, 4)
+                    .Select(i => server.Identity.Fingerprint.Substring(i * 4, 4))) + "  ›";
             bool controlRequest = state == Phase.Pending && current.Purpose == Purpose.Control;
             allow.Visible = deny.Visible = state == Phase.Pending || asks;
             allow.Text = allow.AccessibleName = isCast ? (current.Purpose == Purpose.CastControl ? "接收并控制" : "接收投屏") :
@@ -408,7 +426,6 @@ namespace LanGlass
                 Label(g, "\uE701", 32, 366, 25, 35, 16, Muted, false, "Segoe MDL2 Assets");
                 Label(g, offline ? "未连接局域网" : server.Address.Name, 57, 366, 217, 35, 13, Muted);
             }
-            Label(g, "传输未加密，请仅在可信局域网使用", 278, 366, 355, 35, 13, Muted, false, "Microsoft YaHei UI", true);
         }
 
         private void DrawPairing(Graphics g)
@@ -416,7 +433,7 @@ namespace LanGlass
             g.DrawImageUnscaled(qr, Px(158) - qr.Width / 2, Px(218) - qr.Height / 2);
             using (var pen = new Pen(Line, dpi)) g.DrawLine(pen, Px(289), Px(113), Px(289), Px(323));
             Label(g, "用手机扫码连接", 321, 106, 291, 36, 23, Ink, true);
-            Label(g, "连接同一局域网，也可手动输入以下信息", 322, 143, 306, 24, 14, Muted);
+            Label(g, "同一局域网 · 首次连接请核对下方证书指纹", 322, 143, 306, 24, 14, Muted);
             Label(g, "浏览器地址", 322, 174, 278, 22, 13, Muted);
             Label(g, server.Url, 322, 195, 252, 30, server.Url.Length > 25 ? 16 : 18, Ink, true, "Segoe UI");
             using (var pen = new Pen(Line, dpi)) g.DrawLine(pen, Px(322), Px(238), Px(609), Px(238));
