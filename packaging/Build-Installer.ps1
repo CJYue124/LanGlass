@@ -1,10 +1,10 @@
 ﻿[CmdletBinding()]
-param([string] $Dist)
+param([string] $Dist, [switch] $Basic)
 if (-not $Dist) { $Dist = Join-Path $PSScriptRoot '..\dist' }
 
 # Run with Windows PowerShell 5.1. Both makecab and Windows Installer ship with Windows.
 $ErrorActionPreference = 'Stop'
-$productCode = '{A133CE99-32A9-4C5E-86DD-F0C8E93248BD}'
+$productCode = '{2CE175CF-EC57-452D-99F0-0DB1A68A2F04}'
 $upgradeCode = '{96D445B5-ACA4-4511-A433-4A507457EB4A}'
 $componentCode = '{5CD716C5-C94A-4FEE-85E9-D747BDDE75B9}'
 $app = Get-Item -LiteralPath (Join-Path $Dist 'LanGlass.exe')
@@ -14,6 +14,7 @@ $msi = Join-Path $work.FullName "LanGlass-$version-Setup.msi"
 $cab = Join-Path $work.FullName 'LanGlass.cab'
 $files = @($app, (Get-Item -LiteralPath (Join-Path $Dist 'LICENSE.txt')),
                  (Get-Item -LiteralPath (Join-Path $Dist 'QRCoder.LICENSE.txt')))
+if (-not $Basic) { $files += Get-Item -LiteralPath (Join-Path $Dist 'LanGlass.Video.dll') }
 # CAB member names match the keys in the File table. Use relative paths so
 # makecab can also run in a checkout with non-ASCII characters in its path.
 foreach ($file in $files) { Copy-Item -LiteralPath $file.FullName -Destination $work.FullName -Force }
@@ -129,8 +130,11 @@ try {
     Add-MsiRow File @('LanGlass.exe', 'Application', 'LanGlass.exe', [int] $app.Length, $installer.FileVersion($app.FullName), $null, 512, 1)
     Add-MsiRow File @('LICENSE.txt', 'Application', 'LICENSE.txt', [int] $files[1].Length, $null, $null, 512, 2)
     Add-MsiRow File @('QRCoder.LICENSE.txt', 'Application', 'QRCODER.TXT|QRCoder.LICENSE.txt', [int] $files[2].Length, $null, $null, 512, 3)
+    if (-not $Basic) {
+        Add-MsiRow File @('LanGlass.Video.dll', 'Application', 'LGVIDEO.DLL|LanGlass.Video.dll', [int] $files[3].Length, $null, $null, 512, 4)
+    }
     New-MsiTable Media '`DiskId` SHORT NOT NULL, `LastSequence` SHORT NOT NULL, `DiskPrompt` CHAR(64) LOCALIZABLE, `Cabinet` CHAR(255), `VolumeLabel` CHAR(32), `Source` CHAR(72) PRIMARY KEY `DiskId`'
-    Add-MsiRow Media @(1, 3, $null, '#LanGlass.cab', $null, $null)
+    Add-MsiRow Media @(1, [int] $files.Count, $null, '#LanGlass.cab', $null, $null)
     Add-MsiRow _Streams @('LanGlass.cab', (Get-Item -LiteralPath $cab))
     New-MsiTable Icon '`Name` CHAR(72) NOT NULL, `Data` OBJECT NOT NULL PRIMARY KEY `Name`'
     Add-MsiRow Icon @('LanGlass.ico', (Get-Item -LiteralPath $iconPath))

@@ -18,7 +18,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\installer.ps1
 
 脚本将 MSI 安装到 `.work\installed`，对比安装后 EXE 和便携版的 SHA-256，检查开始菜单快捷方式，然后卸载并检查文件、快捷方式和安装登记。发现现有安装时会停止。默认不会启动应用。
 
-升级验证时，将正式发布的 `LanGlass-0.1.0-Setup.msi` 放入 `dist`，再加上 `-Upgrade`。脚本先验证旧包哈希，再安装旧版、升级到当前构建，并检查旧版的注册和快捷方式是否都已清理。
+升级验证时，将正式发布的 `LanGlass-0.4.0-Setup.msi` 放入 `dist`，再加上 `-Upgrade`。另可用 `-Upgrade -From 0.1.0` 验证首版升级。用 `-Basic` 构建的 MSI 测试时也加 `-Basic`。脚本先验证旧包哈希，再安装旧版、升级到当前构建，并检查旧版的注册和快捷方式是否都已清理。
 
 ## 本机传输
 

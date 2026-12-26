@@ -138,7 +138,7 @@ function finish(text, error = false) {
   clearTimeout(hideTimer);
   viewer.hidden = true;
   byId('settings').hidden = true;
-  markQuality('native');
+  markQuality('clear');
   files.reset();
   canvas.width = canvas.height = 0;
   pairing.hidden = false;

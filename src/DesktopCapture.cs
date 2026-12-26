@@ -26,6 +26,10 @@ namespace LanGlass
         private int[] previous, row;
         private int maxWidth = 1920, maxHeight = 1080;
         private bool fast, refresh = true;
+        private Rectangle sourceArea;
+        private IntPtr desktop;
+        private bool preciseClock;
+        public bool Accelerated { get { return desktop != IntPtr.Zero; } }
         public int IdleFrames { get; private set; }
 
         public int Width { get { return frame == null ? 0 : frame.Width; } }
@@ -34,6 +38,7 @@ namespace LanGlass
         public DesktopCapture()
         {
             options.Param[0] = new EncoderParameter(Encoder.Quality, 80L);
+            preciseClock = timeBeginPeriod(1) == 0;
         }
 
         public void SetQuality(string setting)
@@ -43,7 +48,7 @@ namespace LanGlass
             maxWidth = fast ? 1280 : setting == "native" ? 2560 : 1920;
             maxHeight = fast ? 720 : setting == "native" ? 1600 : 1080;
             options.Param[0].Dispose();
-            options.Param[0] = new EncoderParameter(Encoder.Quality, fast ? 74L : 85L);
+            options.Param[0] = new EncoderParameter(Encoder.Quality, fast ? 76L : 88L);
             refresh = true;
         }
 
@@ -55,16 +60,47 @@ namespace LanGlass
             Rectangle area = SystemInformation.VirtualScreen;
             if (area.Width <= 0 || area.Height <= 0)
                 throw new InvalidOperationException("没有可用的桌面。");
-            double scale = Math.Min(1, Math.Min((double)maxWidth / area.Width, (double)maxHeight / area.Height));
+            double scale = Math.Min(1, Math.Min((double)maxWidth / Math.Max(area.Width,area.Height),
+                                                 (double)maxHeight / Math.Min(area.Width,area.Height)));
             int width = Math.Max(1, (int)Math.Round(area.Width * scale));
             int height = Math.Max(1, (int)Math.Round(area.Height * scale));
-            if (width != Width || height != Height)
+            if (width != Width || height != Height || area != sourceArea)
             {
                 ReleaseFrame();
+                sourceArea = area;
                 frame = new Bitmap(width, height, PixelFormat.Format32bppRgb);
                 graphics = Graphics.FromImage(frame);
                 previous = new int[width * height];
                 row = new int[width];
+                refresh = true;
+#if !BASIC
+                try { desktop = lg_open(area.Left, area.Top, area.Width, area.Height, width, height); }
+                catch (DllNotFoundException) { }
+                catch (EntryPointNotFoundException) { }
+                catch (BadImageFormatException) { }
+#endif
+            }
+
+            if (Accelerated)
+            {
+                int status;
+                var bits = frame.LockBits(new Rectangle(0,0,width,height),ImageLockMode.ReadWrite,frame.PixelFormat);
+                try { status = lg_grab(desktop, bits.Scan0, bits.Stride); }
+                finally { frame.UnlockBits(bits); }
+                if (status == 0 && !refresh && lastFull.ElapsedMilliseconds < 12000)
+                {
+                    IdleFrames++;
+                    return new ArraySegment<byte>();
+                }
+                if (status == 2)
+                {
+                    IntPtr dc = graphics.GetHdc();
+                    try { DrawCursor(dc,area,scale); }
+                    finally { graphics.ReleaseHdc(dc); }
+                }
+                if (status >= 0) return Encode();
+                // Display modes and driver resets can invalidate duplication.
+                CloseDesktop();
                 refresh = true;
             }
 
@@ -177,8 +213,16 @@ namespace LanGlass
             }
         }
 
+        private void CloseDesktop()
+        {
+            if (!Accelerated) return;
+            lg_close(desktop);
+            desktop = IntPtr.Zero;
+        }
+
         private void ReleaseFrame()
         {
+            CloseDesktop();
             if (graphics != null) graphics.Dispose();
             if (frame != null) frame.Dispose();
             graphics = null;
@@ -189,6 +233,7 @@ namespace LanGlass
         public void Dispose()
         {
             ReleaseFrame();
+            if (preciseClock) { timeEndPeriod(1); preciseClock = false; }
             encoded.Dispose();
             options.Dispose();
         }
@@ -210,6 +255,17 @@ namespace LanGlass
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern IntPtr GetDC(IntPtr window);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
+        [DllImport("LanGlass.Video.dll", ExactSpelling=true)]
+        private static extern IntPtr lg_open(int left,int top,int width,int height,int w,int h);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
+        [DllImport("LanGlass.Video.dll", ExactSpelling=true)]
+        private static extern int lg_grab(IntPtr reader,IntPtr pixels,int stride);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
+        [DllImport("LanGlass.Video.dll", ExactSpelling=true)]
+        private static extern void lg_close(IntPtr reader);
+        [DllImport("winmm.dll")] private static extern uint timeBeginPeriod(uint milliseconds);
+        [DllImport("winmm.dll")] private static extern uint timeEndPeriod(uint milliseconds);
         [DllImport("user32.dll")]
         private static extern int ReleaseDC(IntPtr window, IntPtr dc);
         [DllImport("gdi32.dll")]

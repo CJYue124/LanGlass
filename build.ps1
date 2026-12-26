@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch] $PortableOnly)
+param([switch] $PortableOnly, [switch] $Basic)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $work = New-Item -ItemType Directory -Force -Path .work
@@ -27,7 +27,13 @@ try {
     }
 } finally { $archive.Dispose() }
 
-& $compiler /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /warn:4 /win32icon:src/LanGlass.ico `
+$defines = @()
+if ($Basic) { $defines += '/define:BASIC' }
+else {
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\native\build.ps1
+    if ($LASTEXITCODE -ne 0) { throw 'Video module build failed' }
+}
+& $compiler @defines /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /warn:4 /win32icon:src/LanGlass.ico `
     /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Security.dll /reference:.work/QRCoder.dll `
     /resource:.work/QRCoder.dll,QRCoder.dll /resource:.work/LICENSE.txt,QRCoder.LICENSE.txt /resource:LICENSE,LICENSE.txt `
     /resource:web/index.html,index.html /resource:web/viewer.css,viewer.css /resource:web/viewer.js,viewer.js /resource:web/gestures.js,gestures.js /resource:web/files.js,files.js `
@@ -37,10 +43,14 @@ Copy-Item -LiteralPath .work/LICENSE.txt -Destination dist/QRCoder.LICENSE.txt -
 Copy-Item -LiteralPath LICENSE -Destination dist/LICENSE.txt -Force
 $version = ([version](Get-Item -LiteralPath dist/LanGlass.exe).VersionInfo.FileVersion).ToString(3)
 $portable = "dist/LanGlass-$version-Portable.zip"
-Compress-Archive -LiteralPath dist/LanGlass.exe,dist/QRCoder.LICENSE.txt,dist/LICENSE.txt -DestinationPath $portable -Force
+$files = @('dist/LanGlass.exe','dist/QRCoder.LICENSE.txt','dist/LICENSE.txt')
+if (-not $Basic) { $files += 'dist/LanGlass.Video.dll' }
+Compress-Archive -LiteralPath $files -DestinationPath $portable -Force
 $packages = @($portable)
 if (-not $PortableOnly) {
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\packaging\Build-Installer.ps1
+    $options = @()
+    if ($Basic) { $options += '-Basic' }
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\packaging\Build-Installer.ps1 @options
     if ($LASTEXITCODE -ne 0) { throw 'MSI build failed' }
     $packages += "dist/LanGlass-$version-Setup.msi"
 }

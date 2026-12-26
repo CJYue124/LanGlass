@@ -222,11 +222,13 @@ namespace LanGlass
         private static void Run(ViewSocket socket, Viewer peer)
         {
             var clock = Stopwatch.StartNew();
-            long ping = 3000, lastHeard = 0, nextFrame = 0, lastAck = 0, stats = 0;
+            long ping = 3000, lastHeard = 0, lastAck = 0, stats = 0;
+            const double frameMs = 1000.0 / 30;
+            double nextFrame = 0;
             int outstanding = 0, displayed = 0;
             bool approved = false, control = false, asked = false;
             long noticeAfter = 0, qualityAfter = 0;
-            string quality = "native";
+            string quality = "clear";
             DesktopCapture capture = null;
             try
             {
@@ -276,7 +278,7 @@ namespace LanGlass
                     // A maximum of two unacknowledged frames allows decoding while the next frame
                     // is captured, without building a backlog on a slower Wi-Fi connection.
                     bool ready = phase == Phase.Approved && peer.HasDesktop && outstanding < 2;
-                    int wait = ready ? (int)Math.Min(50L, Math.Max(0L, nextFrame - now)) : 50;
+                    int wait = ready ? (int)Math.Min(50, Math.Max(0, Math.Ceiling(nextFrame - now))) : 50;
                     if (approved && peer.Files.CanWrite) wait = 0;
                     if (socket.Readable(wait * 1000))
                     {
@@ -333,7 +335,11 @@ namespace LanGlass
                         if (!ready || now < nextFrame) continue;
                     }
                     if (!ready || peer.State != Phase.Approved || clock.ElapsedMilliseconds < nextFrame) continue;
-                    nextFrame = clock.ElapsedMilliseconds + 33;
+                    // Preserve the absolute cadence through slight scheduler jitter.
+                    // After a slow receiver catches up, do not burst stale frames.
+                    long start = clock.ElapsedMilliseconds;
+                    if (start - nextFrame > frameMs) nextFrame = start;
+                    nextFrame += frameMs;
                     ArraySegment<byte> image;
                     try
                     {
@@ -351,7 +357,8 @@ namespace LanGlass
                         if (outstanding++ == 0) lastAck = clock.ElapsedMilliseconds;
                         socket.Frame(image);
                     }
-                    else if (capture.IdleFrames > 12) nextFrame = clock.ElapsedMilliseconds + 65;
+                    else if (!capture.Accelerated && capture.IdleFrames > 12)
+                        nextFrame = clock.ElapsedMilliseconds + 65;
                     peer.Width = capture.Width;
                     peer.Height = capture.Height;
                     long elapsed = clock.ElapsedMilliseconds - stats;

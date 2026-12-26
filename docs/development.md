@@ -1,16 +1,16 @@
 # Build and contribute
 
-Use a 64-bit Windows 10 or 11 machine with .NET Framework 4.8. Run this command from the project root in Windows PowerShell.
+Use 64-bit Windows 10 or 11 and .NET Framework 4.8. For accelerated capture install the Visual Studio C++ x64 build tools and Windows SDK (including fxc). Run this command from the project root in Windows PowerShell.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-Add `-PortableOnly` to skip the MSI. The first build downloads [QRCoder 1.10.0](https://www.nuget.org/packages/QRCoder/1.10.0) from NuGet and checks the pinned SHA-256. The build caches tools in `.work` and writes distribution files to `dist`. The app embeds the browser assets and has no runtime dependency on NuGet.
+Add `-PortableOnly` to skip the MSI. For a build without the C++ tools add `-Basic`. It uses the built-in GDI fallback. The normal archive includes `LanGlass.Video.dll`, built from [the native sources](../native) with the C++ runtime linked statically. Keep it beside the EXE. The first build downloads [QRCoder 1.10.0](https://www.nuget.org/packages/QRCoder/1.10.0) from NuGet and checks the pinned SHA-256. The build caches tools in `.work` and writes distribution files to `dist`. The app embeds the browser assets and has no runtime dependency on NuGet.
 
 ## Where to start
 
-- [Windows host](../src) contains the desktop capture, pairing and input logic.
+- [Windows host](../src) contains desktop capture, pairing, TLS, and input logic. The per-address certificate is protected by Windows DPAPI under the current user's local application data folder. Never publish the certificate store.
 - [Web client](../web) uses plain HTML, CSS and JavaScript.
 - [Android app](../android) shares those web assets and adds Android screen projection.
 - [Test instructions](../tests/README.md) cover local and device checks.
