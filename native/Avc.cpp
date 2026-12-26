@@ -190,3 +190,103 @@ LG_API int lg_decode(Decoder *decoder,const BYTE *payload,int offset,int bytes,B
     return decoder && payload && offset>=0 ? decoder->decode(payload+offset,bytes,dst,pitch) : -1;
 }
 LG_API void lg_decoder_close(Decoder *decoder){delete decoder;}
+
+namespace {
+struct Encoder : Video {
+    void option(const GUID& id,ULONG n) {
+        VARIANT v={}; v.vt=VT_UI4; v.ulVal=n;
+        api->SetValue(&id,&v);
+    }
+    bool open(int w,int h,int bitrate) {
+        width=w;height=h;
+        if(!runtime.init()) return false;
+        REQUIRE(CoCreateInstance(CLSID_CMSH264EncoderMFT,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&transform)));
+        if(!lowDelay(false))return false;
+        option(CODECAPI_AVEncCommonRateControlMode,eAVEncCommonRateControlMode_LowDelayVBR);
+        option(CODECAPI_AVEncCommonQualityVsSpeed,15);
+        option(CODECAPI_AVEncMPVDefaultBPictureCount,0);
+        option(CODECAPI_AVEncMPVGOPSize,45);
+        ComPtr<IMFMediaType> result;
+        if(!mediaType(result,MFVideoFormat_H264))return false;
+        REQUIRE(result->SetUINT32(MF_MT_AVG_BITRATE,bitrate));
+        REQUIRE(result->SetUINT32(MF_MT_MPEG2_PROFILE,eAVEncH264VProfile_Base));
+        REQUIRE(transform->SetOutputType(0,result.Get(),0));
+        ComPtr<IMFMediaType> type;
+        if(!mediaType(type,MFVideoFormat_NV12))return false;
+        REQUIRE(type->SetUINT32(MF_MT_DEFAULT_STRIDE,width));
+        REQUIRE(transform->SetInputType(0,type.Get(),0));
+        return buffers() && start();
+    }
+    // BGRA to studio-range NV12. Average 2x2 chroma instead of picking a
+    // single coloured edge, preserving legibility of antialiased text.
+    void convert(const BYTE* src,int pitch,BYTE* data) {
+        auto uv=data+size_t(width)*height;
+        for(UINT32 y=0;y<height;y+=2) {
+            auto a=src+size_t(pitch)*y;
+            auto b=a+pitch;
+            auto line=data+size_t(width)*y;
+            for(UINT32 x=0;x<width;x+=2,a+=8,b+=8){
+                auto lum=[](const BYTE* p)->BYTE{
+                    return (BYTE)((66*p[2]+129*p[1]+25*p[0]+4224)>>8);
+                };
+                line[x]=lum(a);
+                line[x+1]=lum(a+4);
+                line[width+x]=lum(b);
+                line[width+x+1]=lum(b+4);
+                int blue=a[0]+a[4]+b[0]+b[4],g=a[1]+a[5]+b[1]+b[5],r=a[2]+a[6]+b[2]+b[6];
+                *uv++=(BYTE)((-38*r-74*g+112*blue+131584)>>10);
+                *uv++=(BYTE)((112*r-94*g-18*blue+131584)>>10);
+            }
+        }
+    }
+    int encode(const BYTE *src,int pitch,BYTE *dst,int capacity,bool sync) {
+        if(!src || !dst || pitch<(int)width*4 || capacity<=0)return -1;
+        if(sync)option(CODECAPI_AVEncVideoForceKeyFrame,1);
+        ComPtr<IMFSample> in;
+        ComPtr<IMFMediaBuffer> bytes;
+        DWORD size=width*height*3/2;
+        if(!makeSample(size,in,bytes))return -1;
+        BYTE *raw=nullptr;
+        if(FAILED(bytes->Lock(&raw,nullptr,nullptr)))return -1;
+        convert(src,pitch,raw);
+        bytes->Unlock();
+        if(FAILED(bytes->SetCurrentLength(size)) || !submit(in.Get()))return -1;
+        ComPtr<IMFMediaBuffer> result;
+        HRESULT hr=read(result);
+        if(hr==MF_E_TRANSFORM_NEED_MORE_INPUT)return 0;
+        if(FAILED(hr))return -1;
+        DWORD count=0;
+        if(FAILED(result->Lock(&raw,nullptr,&count)))return -1;
+        bool fits=count<=(DWORD)capacity;
+        if(fits)memcpy(dst,raw,count);
+        result->Unlock();
+        return fits?(int)count:-1;
+    }
+};
+}
+
+LG_API Encoder* lg_encoder(int w,int h,int bitrate) {
+    if(w<64||h<64||w>1920||h>1920||w%2||h%2||w*h>1920*1080)return nullptr;
+    auto *encoder=new(std::nothrow) Encoder;
+    if(encoder && encoder->open(w,h,bitrate))return encoder;
+    delete encoder;
+    return nullptr;
+}
+LG_API int lg_encode(Encoder *e,const BYTE *src,int pitch,BYTE *dst,int capacity,int sync) {
+    if(!e || !dst || capacity<=6)return -1;
+    int count=e->encode(src,pitch,dst+6,capacity-6,sync!=0);
+    if(count<=0)return count;
+    bool key=false;
+    for(int i=6;i+3<count+6;i++) {
+        if(dst[i] || dst[i+1] || dst[i+2]!=1)continue;
+        int type=dst[i+3]&31;
+        if(type==5){key=true;break;}
+        if(type==1)break;
+    }
+    if(sync && !key)return -1;
+    dst[0]='V';dst[1]=key?1:0;
+    dst[2]=(BYTE)(e->width>>8);dst[3]=(BYTE)e->width;
+    dst[4]=(BYTE)(e->height>>8);dst[5]=(BYTE)e->height;
+    return count+6;
+}
+LG_API void lg_encoder_close(Encoder *e){delete e;}

@@ -109,7 +109,7 @@ def run(p, engine, exe):
     page.on('pageerror', lambda e: errors.append(str(e)))
     page.on('console', lambda m: print('browser', m.text) if m.type == 'error' else None)
     page.add_init_script("""(() => {
-        window.metrics = {frames:0, bytes:0, start:0, last:0};
+        window.metrics = {frames:0, bytes:0, start:0, last:0, png:0, avc:0};
         const draw = CanvasRenderingContext2D.prototype.drawImage;
         CanvasRenderingContext2D.prototype.drawImage = function(...args){
             const result = draw.apply(this,args), now=performance.now();
@@ -122,7 +122,12 @@ def run(p, engine, exe):
             constructor(...args) {
                 super(...args);
                 this.addEventListener('message', e=>{
-                    if(e.data instanceof ArrayBuffer) metrics.bytes += e.data.byteLength;
+                    if(e.data instanceof ArrayBuffer) {
+                        const b=new Uint8Array(e.data);
+                        metrics.bytes += b.length;
+                        if(b[0]===68 && b[5]===137)metrics.png++;
+                        if(b[0]===86)metrics.avc++;
+                    }
                 });
             }
         }
@@ -172,6 +177,7 @@ def run(p, engine, exe):
         assert metrics['frames'] >= 2, (metrics, page.locator('#status').inner_text(), errors)
         fps = (metrics['frames']-1)*1000/(metrics['last']-metrics['start'])
         print("Frame %.0fx%.0f, %.1f fps, %.1f KiB/frame" % (*view(page)[-2:],fps,metrics['bytes']/metrics['frames']/1024))
+        print("Observed",metrics['png'],"lossless patches and",metrics['avc'],"AVC packets")
         if BRIEF:
             app.click('结束共享')
             page.locator('#status').filter(has_text='结束共享').wait_for()

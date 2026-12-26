@@ -134,6 +134,7 @@ function statusText(title, text, error = false) {
 function finish(text, error = false) {
   const ws = socket;
   socket = null;
+  if (ws?.video) ws.video.close();
   clearInterval(watchdog);
   clearTimeout(hideTimer);
   viewer.hidden = true;
@@ -161,13 +162,11 @@ function checkTimeout() {
 }
 
 async function decode(blob) {
-  // A WebSocket Blob has no MIME type. Some mobile decoders need an explicit type.
-  const jpeg = blob.slice(0, blob.size, 'image/jpeg');
   if (window.createImageBitmap) {
-    try { return await createImageBitmap(jpeg); }
+    try { return await createImageBitmap(blob); }
     catch { /* Fall through to the browser's image decoder. */ }
   }
-  const url = URL.createObjectURL(jpeg);
+  const url = URL.createObjectURL(blob);
   try {
     const image = new Image();
     image.src = url;
@@ -178,10 +177,78 @@ async function decode(blob) {
   }
 }
 
-async function draw(ws, data, patch) {
+// The sender keeps one JPEG baseline for sharp desktop text. Only advertise
+// video after checking this browser's actual low-latency AVC support.
+const avcConfig = {codec:'avc1.42C028',optimizeForLatency:true};
+async function offerVideo(ws) {
+  if (!window.VideoDecoder || !window.EncodedVideoChunk) return;
+  try {
+    const support = await VideoDecoder.isConfigSupported(avcConfig);
+    if (support.supported && socket === ws && ws.readyState === 1) ws.send('video avc');
+  } catch { /* Use ordered JPEG updates on browsers without WebCodecs. */ }
+}
+
+function videoStream(ws) {
+  let decoder, timer, loaded = 0, closed = false;
+  function acknowledge() {
+    if (loaded > 0 && socket===ws && ws.readyState===1) ws.send('ack');
+    loaded--;
+  }
+  function close() {
+    if (closed) return;
+    closed = true;
+    clearTimeout(timer);
+    if (decoder && decoder.state !== 'closed') decoder.close();
+    while (loaded > 0) acknowledge();
+  }
+  function failed() {
+    if (closed) return;
+    ws.videoFailed = true;
+    if (socket===ws && ws.readyState===1) ws.send('video jpeg');
+    close();
+  }
+  function output(frame) {
+    try {
+      if (closed || socket!==ws || ws.readyState!==1) return;
+      if (frame.displayWidth!==canvas.width || frame.displayHeight!==canvas.height) return failed();
+      context.drawImage(frame,0,0);
+      acknowledge();
+      clearTimeout(timer);
+      if (loaded) timer=setTimeout(failed,350);
+    } catch {failed();}
+    finally {frame.close();}
+  }
+  let timestamp=0;
+  function next(data) {
+    loaded++;
+    const key = new Uint8Array(data)[1]===1;
+    try {
+      if (!decoder) {
+        if (!key) return failed();
+        decoder=new VideoDecoder({output,error:failed});
+        decoder.configure(avcConfig);
+      }
+      if (loaded===1) timer=setTimeout(failed,450);
+      decoder.decode(new EncodedVideoChunk({type:key?'key':'delta',timestamp:timestamp+=33333,
+        data:new Uint8Array(data,6)}));
+    } catch {failed();}
+  }
+  return {next,close};
+}
+
+async function draw(ws, data, kind) {
+  if (kind===86) {
+    if (ws.videoFailed) {ws.send('ack');return;}
+    if (!ws.video) ws.video=videoStream(ws);
+    ws.video.next(data);
+    return;
+  }
+  if (ws.video) {ws.video.close();ws.video=null;}
+  const patch = kind===68;
   const offset = patch ? new DataView(data) : null;
   const x = patch ? offset.getUint16(1) : 0, y = patch ? offset.getUint16(3) : 0;
-  const blob = new Blob([new Uint8Array(data, patch?5:0)], {type:'image/jpeg'});
+  const pixels = new Uint8Array(data, patch?5:0);
+  const blob = new Blob([pixels], {type:pixels[0]===137?'image/png':'image/jpeg'});
   const image = await decode(blob);
   try {
     // 解码期间可能已经断开或换了会话，旧帧不能重新点亮画布。
@@ -190,10 +257,11 @@ async function draw(ws, data, patch) {
       send('ack');send('refresh');return;
     }
     const first = !canvas.width;
-    const changed = !patch && (canvas.width !== image.width || canvas.height !== image.height);
+    const width = image.width, height = image.height;
+    const changed = !patch && (canvas.width !== width || canvas.height !== height);
     if (changed) {
-      canvas.width = image.width;
-      canvas.height = image.height;
+      canvas.width = width;
+      canvas.height = height;
     }
     context.drawImage(image, x, y);
     if (viewer.hidden) {
@@ -297,14 +365,15 @@ function connect(pin) {
     } else if (approved && data === 'input-blocked') notify('无法操作此窗口，请检查电脑端权限');
     else if (data === 'approved') {
       approved = true;
+      offerVideo(ws);
       statusText('已获授权', '正在接收桌面画面…');
     } else if (approved && data instanceof ArrayBuffer) {
       const kind = new Uint8Array(data)[0];
       if (kind === 70) return files.chunk(data);
-      if ((kind !== 255 && kind !== 68) || mode === 'files') return finish(messages.error, true);
-      // Keep JPEG decode order. File data and acknowledgements never wait for a video frame.
+      if ((kind !== 255 && kind !== 68 && kind !== 86) || mode === 'files') return finish(messages.error, true);
+      // Preserve frame order across changes of codec. File data and acknowledgements never wait for a video frame.
       frames = frames.then(() => {
-        if (ws === socket) return draw(ws, data, kind === 68);
+        if (ws === socket) return draw(ws, data, kind);
       }).catch(() => {
         if (ws === socket) finish(messages.error, true);
       });

@@ -148,6 +148,9 @@ namespace LanGlass
                     string agent;
                     headers.TryGetValue("User-Agent", out agent);
                     Pairing.Handle(socket, peer.ToString(), agent ?? "");
+                    socket.Close();
+                    // Let browsers distinguish an intentional end from a TLS reset.
+                    stream.ShutdownAsync().GetAwaiter().GetResult();
                     return;
                 }
 
@@ -186,8 +189,8 @@ namespace LanGlass
             catch (KeyNotFoundException) { }
             finally
             {
-                client.Close();
                 if (stream != null) stream.Dispose();
+                client.Close();
                 lock (clients)
                 {
                     clients.Remove(client);
@@ -362,6 +365,7 @@ namespace LanGlass
 
         public void Text(string message) { Send(1, new ArraySegment<byte>(Utf8.GetBytes(message))); }
         public void Frame(ArraySegment<byte> data) { Send(2, data); }
+        public void Close() { Send(8, new ArraySegment<byte>(new byte[] { 3, 232 })); } // 1000, normal closure
 
         private void Send(byte op, ArraySegment<byte> data)
         {

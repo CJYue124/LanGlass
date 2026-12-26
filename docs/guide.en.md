@@ -25,6 +25,8 @@ Tap, double-tap and long-press for left click, double-click and right click. Dra
 
 The default 高清 mode targets 30 fps at up to 1920 × 1080 and preserves aspect ratio. Use 精细 for fine text (up to 2560 × 1600) or 流畅 for slower connections (up to 1280 × 720). Keep `LanGlass.Video.dll` beside the EXE for GPU capture. The app falls back to GDI if desktop duplication is unavailable, for example on a combined desktop spanning several monitors.
 
+Small edits usually travel as lossless patches. During sustained large changes, compatible browsers can switch to H.264 to save bandwidth. When the screen settles, the PC refreshes the full image. Frame rates drop intentionally on an idle desktop.
+
 Tap the bottom handle to reveal the toolbar. Choose 适应 to reset the view, 画质 to change quality or 键盘 to type. Focus the remote text box first, then enter text and tap 发送. Copy and paste shortcuts act on the PC clipboard only. To upgrade a view-only session, choose 申请控制 and approve again on the PC.
 
 Choose 停止控制 on the PC to revoke control. Either device can disconnect. The PC can also use Ctrl + Alt + F9 when that shortcut is available. You cannot interact with LanGlass permission dialogs, the Windows secure desktop or higher-privilege apps.

@@ -19,16 +19,26 @@ namespace LanGlass
             ImageCodecInfo.GetImageEncoders(), c => c.FormatID == ImageFormat.Jpeg.Guid);
 
         private readonly MemoryStream encoded = new MemoryStream(256 * 1024);
+        private readonly MemoryStream lossless = new MemoryStream();
         private readonly EncoderParameters options = new EncoderParameters(1);
         private Bitmap frame;
         private Graphics graphics;
         private readonly Stopwatch lastFull = Stopwatch.StartNew();
+        private readonly Stopwatch lastMotion = new Stopwatch();
+        private readonly AvcEncoder encoder = new AvcEncoder();
+        private int motion;
+        private bool video, allowedVideo;
+        private bool Baseline
+        {
+            get { return refresh || (video ? lastMotion.ElapsedMilliseconds >= 230 : lastFull.ElapsedMilliseconds >= 12000); }
+        }
         private int[] previous, row;
         private int maxWidth = 1920, maxHeight = 1080;
         private bool fast, refresh = true;
         private Rectangle sourceArea;
         private IntPtr desktop;
         private bool preciseClock;
+        public bool SendingVideo { get { return video; } }
         public bool Accelerated { get { return desktop != IntPtr.Zero; } }
         public int IdleFrames { get; private set; }
 
@@ -45,14 +55,28 @@ namespace LanGlass
         {
             if (setting != "clear" && setting != "smooth" && setting != "native") throw new FormatException();
             fast = setting == "smooth";
+            ResetEncoder();
             maxWidth = fast ? 1280 : setting == "native" ? 2560 : 1920;
             maxHeight = fast ? 720 : setting == "native" ? 1600 : 1080;
             options.Param[0].Dispose();
-            options.Param[0] = new EncoderParameter(Encoder.Quality, fast ? 76L : 88L);
+            options.Param[0] = new EncoderParameter(Encoder.Quality, fast ? 76L : setting == "native" ? 94L : 88L);
             refresh = true;
         }
 
         public void RequestFull() { refresh = true; }
+        public void SetVideo(bool allowed)
+        {
+            allowedVideo = allowed;
+            if (!allowed) { ResetEncoder(); RequestFull(); }
+        }
+
+        private void ResetEncoder()
+        {
+            encoder.Dispose();
+            motion=0;
+            video=false;
+            lastMotion.Reset();
+        }
 
         public ArraySegment<byte> Capture()
         {
@@ -87,7 +111,7 @@ namespace LanGlass
                 var bits = frame.LockBits(new Rectangle(0,0,width,height),ImageLockMode.ReadWrite,frame.PixelFormat);
                 try { status = lg_grab(desktop, bits.Scan0, bits.Stride); }
                 finally { frame.UnlockBits(bits); }
-                if (status == 0 && !refresh && lastFull.ElapsedMilliseconds < 12000)
+                if (status == 0 && !Baseline)
                 {
                     IdleFrames++;
                     return new ArraySegment<byte>();
@@ -135,9 +159,34 @@ namespace LanGlass
         private ArraySegment<byte> Encode()
         {
             var full = new Rectangle(0,0,Width,Height);
-            Rectangle dirty = Difference(full, refresh || lastFull.ElapsedMilliseconds >= 12000);
+            bool reset=Baseline;
+            Rectangle dirty = Difference(full, reset);
             if (dirty.IsEmpty) { IdleFrames++; return new ArraySegment<byte>(); }
             IdleFrames = 0;
+            // Text and small edits stay at JPEG quality. Sustained motion across a
+            // large region benefits from inter-frame coding. End every burst with a
+            // full-resolution still so residual video compression never lingers.
+            if (!reset && allowedVideo && maxWidth<=1920 && ((Width | Height) & 1)==0)
+            {
+                // Three large, expensive updates in a row justify video. A
+                // scrolling editor benefits, an isolated click or caret does not.
+                bool large = dirty.Width*dirty.Height >= Width*Height*(fast ? 0.12 : 0.30);
+                if (large && (video || encoded.Length >= (fast ? 32768 : 98304)))
+                {
+                    motion = lastMotion.IsRunning && lastMotion.ElapsedMilliseconds < 125 ? Math.Min(3, motion+1) : 1;
+                    lastMotion.Restart();
+                }
+                else if (!video) motion=0;
+                if (motion>=3 || video)
+                {
+                    var compressed = encoder.Encode(frame,fast,!video);
+                    if (compressed.Count > 0) { video=true; return compressed; }
+                    allowedVideo=false;
+                    ResetEncoder();
+                    dirty=full;
+                }
+            }
+            if (reset && video) ResetEncoder();
             encoded.SetLength(0);
             if (dirty.Width * dirty.Height >= Width * Height * 0.7)
             {
@@ -147,13 +196,23 @@ namespace LanGlass
             }
             else
             {
-                // 'D' + big-endian x,y + one JPEG. The ordered reliable stream
+                // 'D' + big-endian x,y + a JPEG or PNG. The ordered reliable stream
                 // and per-frame ACK keep updates attached to the correct baseline.
                 encoded.WriteByte((byte)'D');
                 encoded.WriteByte((byte)(dirty.X >> 8)); encoded.WriteByte((byte)dirty.X);
                 encoded.WriteByte((byte)(dirty.Y >> 8)); encoded.WriteByte((byte)dirty.Y);
                 using (var rectangle = frame.Clone(dirty, PixelFormat.Format32bppRgb))
-                    rectangle.Save(encoded, Jpeg, options);
+                {
+                    // Keep tiny text, carets and coloured edges exact. Do not
+                    // penalize photographic regions with large lossless updates.
+                    if (!fast && dirty.Width*dirty.Height <= 32768)
+                    {
+                        lossless.SetLength(0);
+                        rectangle.Save(lossless, ImageFormat.Png);
+                        if (lossless.Length <= 24576) lossless.WriteTo(encoded);
+                    }
+                    if (encoded.Length == 5) rectangle.Save(encoded, Jpeg, options);
+                }
             }
             return new ArraySegment<byte>(encoded.GetBuffer(), 0, (int)encoded.Length);
         }
@@ -223,6 +282,7 @@ namespace LanGlass
         private void ReleaseFrame()
         {
             CloseDesktop();
+            ResetEncoder();
             if (graphics != null) graphics.Dispose();
             if (frame != null) frame.Dispose();
             graphics = null;
@@ -235,6 +295,7 @@ namespace LanGlass
             ReleaseFrame();
             if (preciseClock) { timeEndPeriod(1); preciseClock = false; }
             encoded.Dispose();
+            lossless.Dispose();
             options.Dispose();
         }
 

@@ -235,7 +235,7 @@ namespace LanGlass
             const double frameMs = 1000.0 / 30;
             double nextFrame = 0;
             int outstanding = 0, displayed = 0;
-            bool approved = false, control = false, asked = false;
+            bool approved = false, control = false, asked = false, video = false, fallback = false;
             long noticeAfter = 0, qualityAfter = 0;
             string quality = "clear";
             DesktopCapture capture = null;
@@ -284,9 +284,10 @@ namespace LanGlass
                         peer.Files.Pump(socket);
                     }
 
-                    // A maximum of two unacknowledged frames allows decoding while the next frame
-                    // is captured, without building a backlog on a slower Wi-Fi connection.
-                    bool ready = phase == Phase.Approved && peer.HasDesktop && outstanding < 2;
+                    // Some platform AVC decoders buffer reference frames. Bound
+                    // both paths and stop capture while waiting for display ACKs.
+                    int window = capture != null && capture.SendingVideo ? 4 : 2;
+                    bool ready = phase == Phase.Approved && peer.HasDesktop && outstanding < window;
                     int wait = ready ? (int)Math.Min(50, Math.Max(0, Math.Ceiling(nextFrame - now))) : 50;
                     if (approved && peer.Files.CanWrite) wait = 0;
                     if (socket.Readable(wait * 1000))
@@ -303,6 +304,16 @@ namespace LanGlass
                             if (asked) socket.Text("control-pending");
                         }
                         else if (approved && command == "release-control") peer.Grant(false);
+                        else if (approved && peer.HasDesktop && (command == "video avc" || command == "video jpeg"))
+                        {
+                            if (command == "video jpeg") fallback=true;
+                            bool available = command == "video avc" && !fallback;
+                            if (video != available)
+                            {
+                                video=available;
+                                if (capture != null) capture.SetVideo(video);
+                            }
+                        }
                         else if (approved && peer.HasDesktop && command.StartsWith("quality ", StringComparison.Ordinal))
                         {
                             string next = command.Substring(8);
@@ -352,7 +363,12 @@ namespace LanGlass
                     ArraySegment<byte> image;
                     try
                     {
-                        if (capture == null) { capture = new DesktopCapture(); capture.SetQuality(quality); }
+                        if (capture == null)
+                        {
+                            capture = new DesktopCapture();
+                            capture.SetQuality(quality);
+                            capture.SetVideo(video);
+                        }
                         image = capture.Capture();
                     }
                     catch (Exception)
