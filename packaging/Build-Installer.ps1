@@ -91,12 +91,15 @@ try {
         ProductVersion = $version
         UpgradeCode = $upgradeCode
         Manufacturer = 'LanGlass'
+        SecureCustomProperties = 'LANG_PREVIOUS'
         ARPPRODUCTICON = 'LanGlass.ico'
         ARPNOMODIFY = '1'
         LIMITUI = '1'
     }
     foreach ($pair in $properties.GetEnumerator()) { Add-MsiRow Property @($pair.Key, $pair.Value) }
 
+    New-MsiTable Upgrade '`UpgradeCode` CHAR(38) NOT NULL, `VersionMin` CHAR(20), `VersionMax` CHAR(20), `Language` CHAR(255), `Attributes` LONG NOT NULL, `Remove` CHAR(255), `ActionProperty` CHAR(72) NOT NULL PRIMARY KEY `UpgradeCode`, `VersionMin`, `VersionMax`, `Language`, `Attributes`'
+    Add-MsiRow Upgrade @($upgradeCode, '0.1.0', $version, $null, 256, $null, 'LANG_PREVIOUS')
     New-MsiTable Directory '`Directory` CHAR(72) NOT NULL, `Directory_Parent` CHAR(72), `DefaultDir` CHAR(255) NOT NULL LOCALIZABLE PRIMARY KEY `Directory`'
     Add-MsiRow Directory @('TARGETDIR', $null, 'SourceDir')
     Add-MsiRow Directory @('LocalAppDataFolder', 'TARGETDIR', '.')
@@ -136,13 +139,14 @@ try {
 
     New-MsiTable InstallExecuteSequence '`Action` CHAR(72) NOT NULL, `Condition` CHAR(255), `Sequence` SHORT PRIMARY KEY `Action`'
     $sequence = @(
-        'AppSearch', 'CostInitialize', 'FileCost', 'CostFinalize', 'InstallValidate', 'InstallInitialize',
+        'FindRelatedProducts', 'AppSearch', 'CostInitialize', 'FileCost', 'CostFinalize', 'InstallValidate',
+        'InstallInitialize', 'RemoveExistingProducts',
         'ProcessComponents', 'UnpublishFeatures', 'RemoveRegistryValues', 'RemoveShortcuts',
         'RemoveFiles', 'InstallFiles', 'CreateShortcuts', 'WriteRegistryValues', 'RegisterUser',
         'RegisterProduct', 'PublishFeatures', 'PublishProduct', 'InstallFinalize'
     )
     for ($i = 0; $i -lt $sequence.Count; $i++) {
-        $condition = if ($sequence[$i] -eq 'AppSearch') { 'Installed' } else { $null }
+        $condition = if ($sequence[$i] -eq 'AppSearch') { 'Installed OR LANG_PREVIOUS' } else { $null }
         Add-MsiRow InstallExecuteSequence @($sequence[$i], $condition, ($i + 1))
     }
     $db.Commit()

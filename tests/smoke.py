@@ -22,10 +22,24 @@ def view(page):
         return [r.x,r.y,r.right,r.bottom,s.width,s.height];
     }""")
 
+def tap(page, selector):
+    # Exercise a touchscreen on both engines. Only tap a visible button whose
+    # centre passes hit testing at the current orientation and viewport size.
+    def target():
+        return page.evaluate("""selector => {
+            const item = document.querySelector(selector);
+            if (!item || item.disabled) return null;
+            item.scrollIntoView({block:'nearest'});
+            const r = item.getBoundingClientRect();
+            const x=r.left+r.width/2, y=r.top+r.height/2;
+            return r.width && r.height && item.contains(document.elementFromPoint(x,y)) ? [x,y] : null;
+        }""", selector)
+    page.touchscreen.tap(*wait_for(target))
+
 def request_view(page, url):
     page.goto(url)
-    page.locator('[data-mode="view"]').click()
-    page.locator('#connect').click()
+    tap(page, '[data-mode="view"]')
+    tap(page, '#connect')
 
 def pinch(page):
     cdp = page.context.new_cdp_session(page)
@@ -134,8 +148,9 @@ def run(p, engine, exe):
         page.locator('#status').filter(has_text='无效').wait_for()
         print("No frames before consent, denial and stale QR rejection OK")
 
-        page.locator('#code').fill(url[-6:])
-        page.locator('#connect').click()
+        tap(page, '#code')
+        page.keyboard.insert_text(url[-6:])
+        tap(page, '#connect')
         page.get_by_text('等待电脑确认',exact=True).wait_for()
         other = context.new_page()
         request_view(other, url)
@@ -165,7 +180,7 @@ def run(p, engine, exe):
             pinch(page)
         page.set_viewport_size(LANDSCAPE)
         page.wait_for_timeout(250)
-        page.locator('#fit').click()
+        tap(page, '#fit')
         x,y,right,bottom,w,h = view(page)
         assert abs(x+right-844)<1 and abs(y+bottom-390)<1 and abs((right-x)/(bottom-y)-w/h)<.01, view(page)
         assert abs(right-844)<1 or abs(bottom-390)<1
@@ -173,7 +188,7 @@ def run(p, engine, exe):
         page.wait_for_timeout(250)
         x,y,right,bottom,w,h = view(page)
         assert abs(x)<1 and abs(right-390)<1 and abs(y+bottom-844)<1, view(page)
-        page.locator('#disconnect').click()
+        tap(page, '#disconnect')
         assert view(page)[-2:]==[0,0]
         again = app.qr(url)
         request_view(page, url)

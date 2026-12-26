@@ -1,5 +1,5 @@
 ﻿# Exercise a real per-user install. Only launch on explicit request (new firewall path).
-param([switch] $Launch)
+param([switch] $Launch, [switch] $Upgrade)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath (Join-Path $PSScriptRoot '..')
 $version = ([version](Get-Item -LiteralPath dist/LanGlass.exe).VersionInfo.FileVersion).ToString(3)
@@ -10,20 +10,33 @@ $program = Join-Path $target 'LanGlass.exe'
 $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) '局域网投屏.lnk'
 $key = 'HKCU:\Software\LanGlass'
 $product = '{A133CE99-32A9-4C5E-86DD-F0C8E93248BD}'
+$oldProduct = '{87C57AE6-D96F-4E64-B645-A14C771EB11A}'
+$oldShortcut = Join-Path ([Environment]::GetFolderPath('Programs')) '映窗.lnk'
 $installer = New-Object -ComObject WindowsInstaller.Installer
-if (($installer.ProductState($product) -ne -1) -or (Test-Path -LiteralPath $key) -or
+if (($installer.ProductState($product) -ne -1) -or ($installer.ProductState($oldProduct) -ne -1) -or
+    (Test-Path -LiteralPath $key) -or (Test-Path -LiteralPath $oldShortcut) -or
     (Test-Path -LiteralPath $shortcut) -or (Test-Path -LiteralPath $program)) {
     throw 'Existing install or shortcut detected. Test cancelled.'
 }
 
-function Invoke-MsiTest([string]$Mode, [string]$Options, [string]$Log) {
-    $arguments = "$Mode ""$package"" $Options /qn /norestart /L*v ""$work\$Log.log"""
+function Invoke-MsiTest([string]$Mode, [string]$Options, [string]$Log, [string]$Path = $package) {
+    $arguments = "$Mode ""$Path"" $Options /qn /norestart /L*v ""$work\$Log.log"""
     $result = Start-Process -FilePath msiexec.exe -ArgumentList $arguments -Wait -PassThru -WindowStyle Hidden
     if ($result.ExitCode -ne 0) { throw "MSI error $($result.ExitCode) ($Log.log)" }
 }
 
-Invoke-MsiTest '/i' "INSTALLFOLDER=""$target""" 'install'
+if ($Upgrade) {
+    $original = (Resolve-Path -LiteralPath 'dist\LanGlass-0.1.0-Setup.msi').Path
+    if ((Get-FileHash -LiteralPath $original).Hash -ne '4AA82892C9A248B7E8471AA63644AEDF2F1DF8086A0A644AEA0B477797C68592') {
+        throw 'Use the original 0.1.0 MSI from GitHub Releases.'
+    }
+    Invoke-MsiTest '/i' "INSTALLFOLDER=""$target""" 'install-before-upgrade' $original
+}
 try {
+    Invoke-MsiTest '/i' "INSTALLFOLDER=""$target""" 'install'
+    if (($installer.ProductState($oldProduct) -ne -1) -or (Test-Path -LiteralPath $oldShortcut)) {
+        throw 'Upgrade left a previous registration or shortcut'
+    }
     foreach ($file in 'LanGlass.exe','LICENSE.txt','QRCoder.LICENSE.txt') {
         if ((Get-FileHash -LiteralPath (Join-Path $target $file)).Hash -ne (Get-FileHash -LiteralPath (Join-Path 'dist' $file)).Hash) {
             throw "Installed file differs from portable one: $file"
@@ -39,7 +52,10 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Installed app failed to start' }
     }
 } finally {
-    Invoke-MsiTest '/x' '' 'uninstall'
+    if ($installer.ProductState($product) -ne -1) { Invoke-MsiTest '/x' '' 'uninstall' }
+    if ($Upgrade -and $installer.ProductState($oldProduct) -ne -1) {
+        Invoke-MsiTest '/x' '' 'uninstall-original' $original
+    }
 }
 if ((Test-Path -LiteralPath $program) -or (Test-Path -LiteralPath $shortcut) -or
     (Test-Path -LiteralPath (Join-Path $target 'LICENSE.txt')) -or (Test-Path -LiteralPath (Join-Path $target 'QRCoder.LICENSE.txt')) -or

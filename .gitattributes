@@ -10,4 +10,5 @@
 *.html text eol=lf
 *.py text eol=lf
 *.md text eol=lf
+android/licenses/*.txt text eol=lf
 LICENSE text eol=lf
