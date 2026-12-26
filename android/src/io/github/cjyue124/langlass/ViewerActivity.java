@@ -16,7 +16,7 @@ import java.net.URI;
 import java.nio.ByteBuffer;
 import org.java_websocket.client.WebSocketClient;
 import org.java_websocket.handshake.ServerHandshake;
-import org.json.JSONObject;
+import java.nio.charset.StandardCharsets;
 
 // Serve only APK assets. The JS bridge is never exposed to HTML from a remote PC.
 // A single WebSocket is the only network resource used by the embedded page.
@@ -131,14 +131,23 @@ public final class ViewerActivity extends Activity {
     // sockets are tied to the one confirmed host. Ignore late events on reconnect.
     private final class Link {
         private volatile WebSocketClient client;
-        private int current;
-        private boolean disposed;
+        private volatile int current;
+        private volatile boolean disposed;
 
+        // Send messages to the packaged page through one private ordered channel.
+        // Avoid parsing a new JavaScript program for each video frame.
+        private WebMessagePort down;
         private void event(WebSocketClient sender,int id,String kind,String data){
             runOnUiThread(()->{
-                if(client==sender && !isFinishing() && !isDestroyed())
-                    browser.evaluateJavascript("window.lanEvent("+id+",'"+kind+"',"+data+")",null);
+                if(client==sender && current==id && down!=null && !isFinishing() && !isDestroyed())
+                    down.postMessage(new WebMessage(kind+data));
             });
+        }
+        private void channel(int id) {
+            if (disposed || current!=id || isFinishing() || isDestroyed())return;
+            WebMessagePort[] pair=browser.createWebMessageChannel();
+            down=pair[0];
+            browser.postWebMessage(new WebMessage("LanGlass:"+id,new WebMessagePort[]{pair[1]}),Uri.parse(base));
         }
         @JavascriptInterface public String mode(){return mode;}
         @JavascriptInterface public boolean fixedTools(){return new PhoneSettings(ViewerActivity.this).fixedTools();}
@@ -157,40 +166,37 @@ public final class ViewerActivity extends Activity {
             if(disposed)return;
             shutdown();
             current=id;
+            runOnUiThread(()->channel(id));
             String host=base.substring(8);
             client=new WebSocketClient(URI.create("wss://"+host+"/view")){
-                @Override public void onOpen(ServerHandshake response){event(this,id,"open","null");}
-                @Override public void onMessage(String text){event(this,id,"text",JSONObject.quote(text));}
+                @Override public void onOpen(ServerHandshake response){event(this,id,"O","");}
+                @Override public void onMessage(String text){event(this,id,"T",text);}
                 @Override public void onMessage(ByteBuffer bytes){
                     if(bytes.remaining()>8*1024*1024){close();return;}
-                    String b64;
-                    if(bytes.hasArray())
-                        b64=Base64.encodeToString(bytes.array(),bytes.arrayOffset()+bytes.position(),bytes.remaining(),Base64.NO_WRAP);
-                    else {
-                        byte[] copy=new byte[bytes.remaining()];
-                        bytes.get(copy);
-                        b64=Base64.encodeToString(copy,Base64.NO_WRAP);
-                    }
-                    event(this,id,"binary","'"+b64+"'");
+                    // One code unit per byte. The receiver recovers the original bytes.
+                    event(this,id,"B",StandardCharsets.ISO_8859_1.decode(bytes).toString());
                 }
-                @Override public void onClose(int code,String reason,boolean remote){event(this,id,"close","null");}
-                @Override public void onError(Exception e){event(this,id,"close","null");}
+                @Override public void onClose(int code,String reason,boolean remote){event(this,id,"C","");}
+                @Override public void onError(Exception e){event(this,id,"C","");}
             };
             try { SecureLink.configure(ViewerActivity.this,client,host); client.connect(); }
-            catch(Exception e){event(client,id,"close","null");}
+            catch(Exception e){event(client,id,"C","");}
         }
         @JavascriptInterface public synchronized void send(int id,String data,boolean binary) {
             if(client==null || current!=id || data==null || data.length()>44000)return;
             try {
                 if(binary)client.send(Base64.decode(data,Base64.NO_WRAP));
                 else client.send(data);
-            } catch(RuntimeException e) {event(client,id,"close","null");}
+            } catch(RuntimeException e) {event(client,id,"C","");}
         }
         @JavascriptInterface public synchronized void close(int id){if(current==id)shutdown();}
         private void shutdown(){
             WebSocketClient ws=client;
             client=null;
             if(ws!=null) ws.close();
+            runOnUiThread(()->{
+                if(down!=null){down.close();down=null;}
+            });
         }
         synchronized void dispose(){disposed=true;shutdown();}
     }

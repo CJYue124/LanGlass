@@ -294,7 +294,7 @@ async function draw(ws, data, kind) {
 let linkId = 0;
 function appSocket() {
   const link = window.LanGlassLink, id = ++linkId;
-  let uploads = Promise.resolve();
+  let uploads = Promise.resolve(), port;
   const ws = {
     readyState:0,
     send(data) {
@@ -307,20 +307,29 @@ function appSocket() {
     close() {
       if (ws.readyState === 3) return;
       ws.readyState = 3;
+      window.removeEventListener('message', bindChannel);
+      if (port) port.close();
       link.close(id);
     }
   };
-  window.lanEvent = (session,kind,value) => {
-    if (session !== id || ws !== socket || ws.readyState === 3) return;
-    if (kind === 'open') {ws.readyState = 1; ws.onopen();}
-    else if (kind === 'close') {ws.close(); ws.onclose();}
-    else if (kind === 'text') ws.onmessage({data:value});
-    else if (kind === 'binary') {
-      const s=atob(value), bytes=new Uint8Array(s.length);
-      for (let i=0;i<s.length;i++) bytes[i]=s.charCodeAt(i);
-      ws.onmessage({data:bytes.buffer});
-    }
-  };
+  function bindChannel(event) {
+    if (event.data !== 'LanGlass:'+id || event.ports.length!==1 || socket!==ws) return;
+    window.removeEventListener('message',bindChannel);
+    port=event.ports[0];
+    port.onmessage=({data})=>{
+      if(ws!==socket || ws.readyState===3)return;
+      const type=data[0];
+      if(type==='O'){ws.readyState=1;ws.onopen();}
+      else if(type==='C'){ws.close();ws.onclose();}
+      else if(type==='T')ws.onmessage({data:data.slice(1)});
+      else if(type==='B') {
+        const frame=new Uint8Array(data.length-1);
+        for(let i=0;i<frame.length;i++)frame[i]=data.charCodeAt(i+1);
+        ws.onmessage({data:frame.buffer});
+      }
+    };
+  }
+  window.addEventListener('message',bindChannel);
   Promise.resolve().then(()=>{ if (ws===socket) link.open(id); });
   return ws;
 }
