@@ -25,7 +25,7 @@ function input(data) {
 }
 function showTools() {
   clearTimeout(hideTimer);
-  if (viewer.hidden || !byId('typing').hidden) return;
+  if (viewer.hidden || !byId('typing').hidden || !byId('files').hidden) return;
   tools.hidden = false;
   byId('handle').hidden = true;
   if (viewport.covered()) hideTimer = setTimeout(() => {
@@ -81,7 +81,16 @@ for (const key of byId('keys').querySelectorAll('button')) {
   key.onmousedown = e => e.preventDefault();
   key.onclick = () => input('key ' + key.dataset.key);
 }
-const buttons = {control:'请求控制',view:'请求观看'};
+const files = filePanel({send, notify, open:() => {
+  viewport.cancel();
+  closeTyping();
+  clearTimeout(hideTimer);
+  tools.hidden = true;
+  byId('handle').hidden = true;
+}, close:showTools});
+byId('fileButton').onclick = () => files.show(false);
+byId('leaveFiles').onclick = () => finish('已断开，请重新扫码');
+const buttons = {control:'请求控制',view:'请求观看',files:'仅连接文件传输'};
 function selectMode(value) {
   mode = value;
   for (const b of byId('modes').children) b.setAttribute('aria-pressed', String(b.dataset.mode === value));
@@ -112,6 +121,7 @@ function finish(text, error = false) {
   clearInterval(watchdog);
   clearTimeout(hideTimer);
   viewer.hidden = true;
+  files.reset();
   canvas.width = canvas.height = 0;
   pairing.hidden = false;
   theme.content = '#f1f7f7';
@@ -190,6 +200,7 @@ function connect(pin) {
     return;
   }
   const ws = socket;
+  ws.binaryType = 'arraybuffer';
   let approved = false;
   let frames = Promise.resolve();
   lastReceived = Date.now();
@@ -205,6 +216,13 @@ function connect(pin) {
     if (ws !== socket) return;
     lastReceived = Date.now();
     if (data === 'ping') ws.send('pong');
+    else if (data === 'files-only') {
+      approved = true;
+      pairing.hidden = true;
+      viewer.hidden = false;
+      files.show(true);
+    }
+    else if (approved && typeof data === 'string' && data.startsWith('file ')) files.message(data);
     else if (data === 'pending') statusText('等待电脑确认', '请在电脑上确认本次请求');
     else if (approved && data === 'control-pending') {
       updateControl(false,true);
@@ -216,10 +234,13 @@ function connect(pin) {
     else if (data === 'approved') {
       approved = true;
       statusText('已获授权', '正在接收桌面画面…');
-    } else if (approved && data instanceof Blob) {
-      // 服务端可连续发两帧。按到达顺序解码，避免慢帧覆盖更新的画面。
+    } else if (approved && data instanceof ArrayBuffer) {
+      const kind = new Uint8Array(data)[0];
+      if (kind === 70) return files.chunk(data);
+      if (kind !== 255 || mode === 'files') return finish(messages.error, true);
+      // Keep JPEG decode order. File data and acknowledgements never wait for a video frame.
       frames = frames.then(() => {
-        if (ws === socket) return draw(ws, data);
+        if (ws === socket) return draw(ws, new Blob([data], {type:'image/jpeg'}));
       }).catch(() => {
         if (ws === socket) finish(messages.error, true);
       });

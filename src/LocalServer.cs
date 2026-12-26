@@ -150,6 +150,7 @@ namespace LanGlass
                         return;
                     case "/": path = "/index.html"; type = "text/html"; break;
                     case "/gestures.js":
+                    case "/files.js":
                     case "/viewer.js": type = "text/javascript"; break;
                     case "/viewer.css": type = "text/css"; break;
                     default:

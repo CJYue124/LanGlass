@@ -106,7 +106,7 @@ def run(p, engine, exe):
             constructor(...args) {
                 super(...args);
                 this.addEventListener('message', e=>{
-                    if(e.data instanceof Blob) metrics.bytes += e.data.size;
+                    if(e.data instanceof ArrayBuffer) metrics.bytes += e.data.byteLength;
                 });
             }
         }

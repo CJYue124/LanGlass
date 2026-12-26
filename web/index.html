@@ -7,6 +7,7 @@
   <title>局域网投屏</title>
   <link rel="stylesheet" href="/viewer.css">
   <script defer src="/gestures.js"></script>
+  <script defer src="/files.js"></script>
   <script defer src="/viewer.js"></script>
 </head>
 <body>
@@ -16,6 +17,7 @@
     <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12q10-16 20 0-10 16-20 0z"/><circle cx="12" cy="12" r="3"/></symbol>
     <symbol id="i-fit" viewBox="0 0 24 24"><path d="M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5"/><rect x="7" y="8" width="10" height="8" rx="1"/></symbol>
     <symbol id="i-end" viewBox="0 0 24 24"><path d="M12 3v9M6.5 5.5a9 9 0 1 0 11 0"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M3 19V5h7l2 3h9v11zM8 13h8m-3-3 3 3-3 3"/></symbol>
     <symbol id="i-key" viewBox="0 0 24 24"><rect x="1.5" y="5" width="21" height="14" rx="2"/><path d="M5 9h.2m3 0h.2m3.4 0h.2m3.2 0h.2m3 0h.2M5 12h.2m3 0h.2m3.4 0h.2m3.2 0h.2m3 0h.2M8 15h8"/></symbol>
     <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
   </svg>
@@ -37,6 +39,7 @@
         <div id="modes" role="group" aria-label="连接方式">
           <button type="button" data-mode="control" aria-pressed="true"><svg><use href="#i-control"/></svg>控制电脑</button>
           <button type="button" data-mode="view" aria-pressed="false"><svg><use href="#i-eye"/></svg>仅观看</button>
+          <button type="button" data-mode="files" aria-pressed="false"><svg><use href="#i-file"/></svg>传文件</button>
         </div>
         <button id="connect" type="submit" disabled>请求控制</button>
       </form>
@@ -53,6 +56,7 @@
       <button type="button" id="fit"><svg><use href="#i-fit"/></svg>适应屏幕</button>
       <button type="button" id="control"><svg><use href="#i-control"/></svg><span>申请控制</span></button>
       <button type="button" id="keyboard" hidden><svg><use href="#i-key"/></svg>键盘</button>
+      <button type="button" id="fileButton"><svg><use href="#i-file"/></svg>文件</button>
       <button type="button" id="disconnect"><svg><use href="#i-end"/></svg>断开</button>
     </div>
     <section id="typing" class="sheet" aria-label="输入到电脑" hidden>
@@ -68,6 +72,25 @@
         <button data-key="space">空格</button><button data-key="tab">Tab</button>
         <button data-key="escape">Esc</button><button data-key="left">←</button>
         <button data-key="up">↑</button><button data-key="down">↓</button><button data-key="right">→</button>
+      </div>
+    </section>
+    <section id="files" class="sheet" aria-label="文件传输" hidden>
+      <div class="row"><strong>文件传输</strong>
+        <button id="leaveFiles" type="button">断开</button>
+        <button class="close" id="closeFiles" type="button" aria-label="关闭文件面板"><svg><use href="#i-close"/></svg></button>
+      </div>
+      <p id="filePeer"></p>
+      <div class="fileStatus" aria-live="polite">
+        <svg><use href="#i-file"/></svg>
+        <div><strong id="fileTitle">与电脑互传文件</strong><p id="fileHint"></p></div>
+      </div>
+      <progress id="progress" value="0" max="1" hidden></progress>
+      <input type="file" id="picker" multiple hidden>
+      <div class="row fileActions">
+        <button id="cancelFile" type="button" hidden>取消</button>
+        <button id="receiveFile" type="button" class="primary" hidden>接收</button>
+        <a class="primary" id="saveFile" hidden>保存到手机</a>
+        <button id="chooseFiles" type="button" class="primary">选择文件发送到电脑</button>
       </div>
     </section>
   </main>

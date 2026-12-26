@@ -30,7 +30,7 @@ try {
 & $compiler /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /warn:4 /win32icon:src/LanGlass.ico `
     /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:.work/QRCoder.dll `
     /resource:.work/QRCoder.dll,QRCoder.dll /resource:.work/LICENSE.txt,QRCoder.LICENSE.txt /resource:LICENSE,LICENSE.txt `
-    /resource:web/index.html,index.html /resource:web/viewer.css,viewer.css /resource:web/viewer.js,viewer.js /resource:web/gestures.js,gestures.js `
+    /resource:web/index.html,index.html /resource:web/viewer.css,viewer.css /resource:web/viewer.js,viewer.js /resource:web/gestures.js,gestures.js /resource:web/files.js,files.js `
     /out:dist/LanGlass.exe src\*.cs
 if ($LASTEXITCODE -ne 0) { throw 'Compilation failed' }
 Copy-Item -LiteralPath .work/LICENSE.txt -Destination dist/QRCoder.LICENSE.txt -Force

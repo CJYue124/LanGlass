@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.IO;
 using System.Linq;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
@@ -20,6 +21,9 @@ namespace LanGlass
         private readonly Timer timer = new Timer { Interval = 180 };
         private readonly ToolTip tip = new ToolTip { InitialDelay = 300 };
         private readonly Button copy, refresh, choose, allow, deny, end, retry, viewOnly, revoke;
+        private readonly Button sendFiles, receiveFile, cancelFile;
+        private FileLink.Job job;
+        private bool choosingFile;
         private bool hotkey;
         private bool requesting, controlling;
         private readonly float dpi;
@@ -79,6 +83,12 @@ namespace LanGlass
                 if (viewer != null) viewer.Grant(false);
                 UpdateState();
             });
+            sendFiles = ActionButton("发送文件", "发送文件", 489, 263, 116, 44, Teal, Color.White, ChooseFiles);
+            cancelFile = ActionButton("取消传输", "取消传输", 489, 263, 116, 44, BackColor, Ink, delegate {
+                if (viewer != null && job != null) viewer.Files.Cancel(job.Id);
+                UpdateState();
+            });
+            receiveFile = ActionButton("保存到…", "保存到…", 371, 263, 108, 44, Teal, Color.White, SaveIncoming);
             retry = ActionButton("重新检测", "重新检测", 253, 263, 145, 44, Teal, Color.White, delegate { Connect(null); });
 
             Shown += delegate
@@ -129,6 +139,46 @@ namespace LanGlass
             if (server == null) return;
             try { Clipboard.SetText(server.Url); tip.Show("地址已复制", copy, 0, -Px(28), 1200); }
             catch (ExternalException) { tip.Show("剪贴板正忙，请重试", copy, 0, -Px(28), 1500); }
+        }
+
+        private void ChooseFiles(object sender, EventArgs e)
+        {
+            var peer = viewer;
+            if (peer == null || choosingFile) return;
+            choosingFile = true;
+            try
+            {
+                using (var picker = new OpenFileDialog { Multiselect=true, RestoreDirectory=true,
+                    Title="发送到 " + peer.Device + " · 可多选，每个文件不超过 128 MB" })
+                    if (picker.ShowDialog(this) == DialogResult.OK && viewer == peer)
+                        peer.Files.Offer(picker.FileNames);
+            }
+            finally { choosingFile = false; UpdateState(); }
+        }
+
+        private void SaveIncoming(object sender, EventArgs e)
+        {
+            var peer = viewer;
+            var offer = job;
+            if (peer == null || offer == null || choosingFile) return;
+            choosingFile = true;
+            try
+            {
+                using (var picker = new SaveFileDialog { FileName=offer.Name, OverwritePrompt=true,
+                    RestoreDirectory=true, AddExtension=false, Title="保存来自 " + peer.Device + " 的文件" })
+                {
+                    if (picker.ShowDialog(this) == DialogResult.OK && viewer == peer)
+                        peer.Files.Accept(offer.Id, picker.FileName, File.Exists(picker.FileName));
+                    else peer.Files.Cancel(offer.Id);
+                }
+            }
+            finally { choosingFile = false; UpdateState(); }
+        }
+
+        private static string SizeText(long bytes)
+        {
+            return bytes < 1024 ? bytes + " B" : bytes < 1048576 ? (bytes/1024.0).ToString("0.0") + " KB" :
+                (bytes/1048576.0).ToString("0.0") + " MB";
         }
 
         private void PickNetwork(object sender, EventArgs e)
@@ -203,19 +253,30 @@ namespace LanGlass
             Phase? state = current == null ? (Phase?)null : current.State;
             bool asks = current != null && current.ControlRequested;
             bool controls = current != null && current.ControlEnabled;
+            bool filesOnly = current != null && current.Purpose == Purpose.Files;
+            var nextJob = state == Phase.Approved ? current.Files.Status() : null;
+            bool transfer = nextJob != null && nextJob.Id != null;
+            bool incoming = transfer && nextJob.Incoming && !nextJob.Accepted;
+            bool newFile = incoming && (job == null || job.Id != nextJob.Id);
             string pin = server == null || current != null ? null : server.Pairing.Code;
             string detail = "";
             if (state == Phase.Pending)
                 detail = "请核对设备，" + Math.Max(0, Pairing.RequestSeconds - (int)current.Waiting.Elapsed.TotalSeconds) + " 秒后请求失效";
             if (state == Phase.Approved)
                 detail = current.Sharing.Elapsed.ToString(@"hh\:mm\:ss") +
-                    (current.Height > 0 ? "     " + current.Width + " × " + current.Height +
+                    (filesOnly ? "" : current.Height > 0 ? "     " + current.Width + " × " + current.Height +
                         (current.Fps > 0 ? "     " + current.Fps + " FPS" : "") : "     正在采集桌面…");
+            if (nextJob != null && (filesOnly || transfer || nextJob.Summary != "请选择文件，或等待对方发送。"))
+                detail = !transfer ? nextJob.Summary :
+                    nextJob.Accepted ? nextJob.Summary + "   " + SizeText(nextJob.Progress) + " / " + SizeText(nextJob.Length) :
+                    SizeText(nextJob.Length) + (incoming ? "   ·   请确认保存位置" : "   ·   等待对方接收");
             string identity = pin == null ? null : server.Url + "/#code=" + pin;
             bool changed = viewer != current || phase != state || code != identity || info != detail ||
-                controlling != controls || requesting != asks;
+                controlling != controls || requesting != asks || newFile ||
+                (job != null && nextJob != null && (job.Id != nextJob.Id || job.Progress != nextJob.Progress));
             bool request = (viewer != current && state == Phase.Pending) || (asks && !requesting);
             viewer = current;
+            job = nextJob;
             requesting = asks;
             controlling = controls;
             phase = state;
@@ -241,17 +302,22 @@ namespace LanGlass
             copy.Visible = refresh.Visible = code != null;
             bool controlRequest = state == Phase.Pending && current.Purpose == Purpose.Control;
             allow.Visible = deny.Visible = state == Phase.Pending || asks;
-            allow.Text = allow.AccessibleName = controlRequest || asks ? "允许控制" : "允许查看";
+            allow.Text = allow.AccessibleName = filesOnly ? "允许传文件" : controlRequest || asks ? "允许控制" : "允许查看";
             viewOnly.Visible = controlRequest;
             end.Visible = state == Phase.Approved && !asks;
-            revoke.Visible = state == Phase.Approved && controls;
+            end.Text = end.AccessibleName = filesOnly ? "断开" : "结束共享";
+            revoke.Visible = state == Phase.Approved && controls && !incoming;
+            sendFiles.Visible = state == Phase.Approved && !transfer && !asks;
+            receiveFile.Visible = incoming && !asks;
+            cancelFile.Visible = transfer && !asks;
             retry.Visible = server == null && !locked;
             choose.Visible = server != null && networks.Count > 1 && current == null;
             if (choose.Visible) choose.Text = server.Address.Name + "  ˅";
-            if (request)
+            if (request || newFile)
             {
                 if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
-                deny.Select();
+                if (request) deny.Select();
+                else cancelFile.Select();
                 FlashWindow(Handle, true);
             }
             if (changed) Invalidate();
@@ -302,6 +368,7 @@ namespace LanGlass
             Label(g, "v" + typeof(Program).Assembly.GetName().Version.ToString(3), 208, 23, 198, 36, 14, Muted, false, "Segoe UI");
             bool offline = server == null;
             string status = offline ? "未连接" : phase == Phase.Pending || requesting ? "等待确认" : controlling ? "控制中" :
+                phase == Phase.Approved && viewer.Purpose == Purpose.Files ? "仅传文件" :
                 phase == Phase.Approved ? "正在共享" : phase != null ? "断开中" : "等待连接";
             Color accent = offline ? Muted : controlling ? Red : phase == Phase.Pending || requesting ? Color.FromArgb(167, 98, 0) : Teal;
             using (var pill = Round(new Rectangle(Px(533), Px(25), Px(108), Px(31)), Px(15)))
@@ -349,9 +416,13 @@ namespace LanGlass
         {
             bool sharing = phase == Phase.Approved, pending = phase == Phase.Pending;
             bool askControl = requesting || (pending && viewer.Purpose == Purpose.Control);
+            bool filesOnly = viewer != null && viewer.Purpose == Purpose.Files;
+            bool transfer = job != null && job.Id != null && !askControl;
             using (var circle = new SolidBrush(Mint)) g.FillEllipse(circle, Px(72), Px(147), Px(137), Px(137));
             Label(g, sharing ? "\uE7F4" : pending ? "\uE8EA" : "\uE701", 109, 171, 80, 88, 62, Teal, false, "Segoe MDL2 Assets");
-            string title = askControl ? "允许对方操作电脑吗？" : controlling ? "对方正在控制电脑" :
+            string title = askControl ? "允许对方操作电脑吗？" : filesOnly && pending ? "允许互传文件吗？" :
+                transfer ? job.Incoming ? "来自手机的文件" : "发送到手机" :
+                filesOnly ? "文件传输" : controlling ? "对方正在控制电脑" :
                 sharing ? "正在共享完整桌面" : pending ? "允许查看完整桌面吗？" :
                 viewer != null ? "正在断开…" : locked ? "电脑已锁定" : "等待局域网连接";
             Label(g, title, 252, 121, 378, 39, 23, Ink, true);
@@ -359,10 +430,17 @@ namespace LanGlass
             {
                 Label(g, viewer.Device + "   ·   " + viewer.Address, 253, 166, 370, 26, 17, Teal, true, "Segoe UI");
                 string note = askControl ? "对方将看到完整桌面，并可使用鼠标和键盘。" :
+                    transfer ? job.Name : filesOnly ? "不共享屏幕。每份文件由接收方确认保存。" :
                     controlling ? (hotkey ? "按 Ctrl + Alt + F9 可立即断开。" : "点击停止控制可切换为仅观看。") :
                     "对方可查看所有显示器的画面，无法操作电脑。";
-                Label(g, note, 253, 201, 378, 24, 14, askControl || controlling ? Red : Ink);
+                Label(g, note, 253, 201, 365, 24, 14, askControl || (controlling && !transfer) ? Red : Ink);
                 Label(g, info, 253, 225, 370, 24, 14, Muted);
+                if (transfer && job.Accepted)
+                {
+                    using (var track = new SolidBrush(Line)) g.FillRectangle(track, Px(253), Px(250), Px(352), Px(4));
+                    float progress = job.Length == 0 ? 1 : job.Progress/(float)job.Length;
+                    using (var fill = new SolidBrush(Teal)) g.FillRectangle(fill, Px(253), Px(250), Px(352*progress), Px(4));
+                }
             }
             else Label(g, problem ?? "正在检测可用网络…", 253, 174, 374, 32, 15, Muted);
         }

@@ -204,3 +204,16 @@ footer { color: #647781; font-size: 13px; margin-top: 22px; }
   #keys button { flex:1; }
 }
 @media(max-width:360px) { #tools button { padding-inline:6px; font-size:11px; } }
+#files { padding:20px 18px calc(20px + env(safe-area-inset-bottom)); }
+#viewer.filesOnly { background:linear-gradient(#e1f4ee,#f3f8f8); }
+.filesOnly #files { top:50%; bottom:auto; transform:translate(-50%,-50%); width:min(92%,430px); border-radius:22px; }
+.filesOnly #stage, .filesOnly #tools, .filesOnly #handle { display:none; }
+#filePeer, #fileHint { font-size:13px; color:#58717b; margin-top:5px; }
+.fileStatus { margin:16px 0; display:flex; align-items:center; gap:12px; background:#f3f8f8; border-radius:16px; padding:16px; }
+.fileStatus div { min-width:0; }
+.fileStatus strong { display:block; overflow-wrap:anywhere; max-height:5.8em; overflow:auto; font-size:15px; }
+.fileStatus svg { flex:none; width:30px; height:30px; color:var(--accent); }
+#progress { width:100%; accent-color:var(--accent); margin:0 0 12px; height:10px; }
+.fileActions .primary { flex:1; border-radius:13px; background:var(--accent); color:white; text-align:center; font-weight:600; padding:12px; font-size:15px; text-decoration:none; }
+#leaveFiles { background:#fff0ed; color:#b33932; }
+@media(max-width:390px) { #tools button {padding-inline:6px;} }

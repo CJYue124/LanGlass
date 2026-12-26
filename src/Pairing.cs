@@ -6,7 +6,7 @@ using System.Security.Cryptography;
 namespace LanGlass
 {
     internal enum Phase { Pending, Approved, Denied, Ended }
-    internal enum Purpose { View, Control }
+    internal enum Purpose { View, Control, Files }
 
     internal sealed class Viewer : IDisposable
     {
@@ -16,6 +16,8 @@ namespace LanGlass
         public volatile Phase State;
         public volatile int Width, Height, Fps;
         public Purpose Purpose;
+        public readonly FileLink Files = new FileLink();
+        public bool HasDesktop { get { return Purpose == Purpose.View || Purpose == Purpose.Control; } }
         public volatile bool ControlEnabled, ControlRequested;
         private readonly object inputLock = new object();
         private readonly Stopwatch controlWait = new Stopwatch();
@@ -31,7 +33,7 @@ namespace LanGlass
         {
             lock (inputLock)
             {
-                if (allow && State != Phase.Approved) return;
+                if (allow && (State != Phase.Approved || !HasDesktop)) return;
                 if (input != null) input.Dispose();
                 input = allow ? new DesktopInput() : null;
                 ControlEnabled = allow;
@@ -43,7 +45,7 @@ namespace LanGlass
         {
             lock (inputLock)
             {
-                if (State != Phase.Approved || ControlRequested || ControlEnabled) return;
+                if (!HasDesktop || State != Phase.Approved || ControlRequested || ControlEnabled) return;
                 controlWait.Restart();
                 ControlRequested = true;
             }
@@ -65,7 +67,7 @@ namespace LanGlass
             }
         }
 
-        public void Dispose() { State = Phase.Ended; Grant(false); }
+        public void Dispose() { State = Phase.Ended; Grant(false); Files.Dispose(); }
     }
 
     internal sealed class Pairing
@@ -123,6 +125,7 @@ namespace LanGlass
                 string expected = "pair " + Code;
                 if (request == expected || request == expected + " view") peer.Purpose = Purpose.View;
                 else if (request == expected + " control") peer.Purpose = Purpose.Control;
+                else if (request == expected + " files") peer.Purpose = Purpose.Files;
                 else { failures++; return "invalid"; }
                 peer.Waiting.Start();
                 active = peer;
@@ -216,7 +219,7 @@ namespace LanGlass
                         if (!approved)
                         {
                             approved = true;
-                            socket.Text("approved");
+                            socket.Text(peer.HasDesktop ? "approved" : "files-only");
                             stats = now;
                         }
                         if (control != peer.ControlEnabled || (asked && !peer.ControlRequested))
@@ -225,17 +228,22 @@ namespace LanGlass
                             socket.Text(control ? "control-on" : "control-off");
                         }
                         asked = peer.ControlRequested;
+                        peer.Files.Pump(socket);
                     }
 
                     // A maximum of two unacknowledged frames allows decoding while the next frame
                     // is captured, without building a backlog on a slower Wi-Fi connection.
-                    bool ready = phase == Phase.Approved && outstanding < 2;
-                    int wait = ready ? (int)Math.Min(50L, Math.Max(0L, nextFrame - now)) : 80;
+                    bool ready = phase == Phase.Approved && peer.HasDesktop && outstanding < 2;
+                    int wait = ready ? (int)Math.Min(50L, Math.Max(0L, nextFrame - now)) : 50;
+                    if (approved && peer.Files.CanWrite) wait = 0;
                     if (socket.Readable(wait * 1000))
                     {
-                        string command = socket.Receive();
+                        ArraySegment<byte> data;
+                        string command = socket.Receive(approved ? FileLink.Chunk + FileLink.Prefix : 0, out data);
                         if (command == "bye") return;
-                        if (approved && command == "request-control")
+                        if (approved && command == null) peer.Files.Receive(data);
+                        else if (approved && command.StartsWith("file ", StringComparison.Ordinal)) peer.Files.Receive(command);
+                        else if (approved && command == "request-control")
                         {
                             peer.RequestControl();
                             asked = peer.ControlRequested;
@@ -258,7 +266,7 @@ namespace LanGlass
                         }
                         else if (command != "pong" && command != "") return;
                         lastHeard = clock.ElapsedMilliseconds;
-                        continue;
+                        if (!ready || now < nextFrame) continue;
                     }
                     if (!ready || peer.State != Phase.Approved || clock.ElapsedMilliseconds < nextFrame) continue;
                     nextFrame = clock.ElapsedMilliseconds + 33;
