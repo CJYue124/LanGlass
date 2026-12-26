@@ -127,12 +127,17 @@ namespace LanGlass
         private readonly Stopwatch press = new Stopwatch();
         private Point? start;
         private int shown;
+        private readonly FlowLayoutPanel controls = new FlowLayoutPanel();
+        private readonly Button floatButton;
+        private bool fullScreen;
+        private Rectangle previous;
+        private FormWindowState previousState;
 
         public PhoneWindow(Viewer source)
         {
             peer=source;
             phone=source.Phone;
-            Text="手机投屏  ·  " + source.Address;
+            Text="手机投屏  ·  " + source.Device + "  ·  " + source.Address;
             Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             StartPosition=FormStartPosition.CenterScreen;
             BackColor=Color.FromArgb(10,21,32);
@@ -149,15 +154,27 @@ namespace LanGlass
             bar.AutoSize=true;
             bar.Padding=new Padding(6);
             Controls.Add(bar);
-            AddButton("返回", delegate { phone.Queue("key back"); });
-            AddButton("主页", delegate { phone.Queue("key home"); });
-            AddButton("最近任务", delegate { phone.Queue("key recent"); });
+            AddButton(bar,"全屏  F11", delegate { ToggleFullScreen(); });
+            floatButton = AddButton(bar,"置顶", delegate {
+                TopMost = !TopMost;
+                floatButton.Text = TopMost ? "取消置顶" : "置顶";
+            });
+            var stop = AddButton(bar,"断开",delegate { Close(); });
+            stop.ForeColor = Color.FromArgb(182,56,54);
+            controls.AutoSize=true;
+            controls.Margin=Padding.Empty;
+            controls.WrapContents=true;
+            bar.Controls.Add(controls);
+            bar.SizeChanged+=(s,e)=>{controls.MaximumSize=new Size(Math.Max(300,bar.Width-14),0);};
+            AddButton(controls,"返回", delegate { phone.Queue("key back"); });
+            AddButton(controls,"主页", delegate { phone.Queue("key home"); });
+            AddButton(controls,"最近任务", delegate { phone.Queue("key recent"); });
             text.Width=210;
             text.MaxLength=512;
             text.Margin=new Padding(5,7,3,3);
             text.KeyDown+=(s,e)=>{if(e.KeyCode==Keys.Enter){e.SuppressKeyPress=true;ReplaceText();}};
-            bar.Controls.Add(text);
-            AddButton("替换文字", delegate { ReplaceText(); });
+            controls.Controls.Add(text);
+            AddButton(controls,"替换文字", delegate { ReplaceText(); });
             info.AutoSize=false;
             info.Dock=DockStyle.Bottom;
             info.Height=36;
@@ -172,7 +189,12 @@ namespace LanGlass
                 if(display.ClientRectangle.Contains(at))
                     ScrollPhone(display,new MouseEventArgs(e.Button,e.Clicks,at.X,at.Y,e.Delta));
             };
-            KeyDown+=(s,e)=>{if (e.KeyCode==Keys.Escape) {phone.Queue("key back");e.Handled=true;}};
+            KeyDown+=(s,e)=>{
+                if(e.KeyCode==Keys.F11 || (fullScreen && e.KeyCode==Keys.Escape))
+                { e.SuppressKeyPress=true; ToggleFullScreen(); }
+                else if (e.KeyCode==Keys.Escape) {phone.Queue("key back");e.Handled=true;}
+            };
+            display.DoubleClick+=(s,e)=>{ if (!phone.Interactive) ToggleFullScreen(); };
             refresh.Tick+=(s,e)=>RefreshPhone();
             phone.FrameReady+=Present;
             refresh.Start();
@@ -187,13 +209,39 @@ namespace LanGlass
             display.Focus();
         }
 
-        private void AddButton(string label, EventHandler action)
+        private void ToggleFullScreen()
+        {
+            start=null;
+            if (!fullScreen)
+            {
+                var screen=Screen.FromControl(this);
+                previousState=WindowState;
+                previous=WindowState==FormWindowState.Normal ? Bounds : RestoreBounds;
+                WindowState=FormWindowState.Normal;
+                FormBorderStyle=FormBorderStyle.None;
+                Bounds=screen.Bounds;
+                fullScreen=true;
+                bar.Visible=info.Visible=false;
+            }
+            else
+            {
+                fullScreen=false;
+                FormBorderStyle=FormBorderStyle.Sizable;
+                Bounds=previous;
+                WindowState=previousState;
+                bar.Visible=info.Visible=true;
+            }
+            display.Focus();
+        }
+
+        private Button AddButton(FlowLayoutPanel parent,string label, EventHandler action)
         {
             var b=new Button {Text=label,AutoSize=true,BackColor=Color.White,ForeColor=Color.FromArgb(0,105,99),
                 FlatStyle=FlatStyle.Flat,Cursor=Cursors.Hand};
             b.FlatAppearance.BorderSize=0;
             b.Click+=action;
-            bar.Controls.Add(b);
+            parent.Controls.Add(b);
+            return b;
         }
 
         private void Present()
@@ -208,7 +256,7 @@ namespace LanGlass
         {
             if (IsDisposed || Disposing) return;
             if (peer.State != Phase.Approved) {Close();return;}
-            bar.Visible=phone.Interactive;
+            controls.Visible=phone.Interactive;
             display.Cursor=phone.Interactive ? Cursors.Hand : Cursors.Default;
             var next=phone.Take();
             if (next != null)
@@ -228,8 +276,9 @@ namespace LanGlass
                 samples=0;
                 statistics.Restart();
             }
-            string hint = phone.Interactive ? "点击或拖动操作手机 · 滚轮滑动 · Esc 返回" : "仅观看 · 关闭窗口即可断开";
-            info.Text = shown==0 ? "等待 Android 授权投屏…" : phone.Status.Length>0 ? phone.Status : hint;
+            string hint = phone.Interactive ? "点击或拖动操作手机 · 滚轮滑动 · Esc 返回" : "仅观看 · 双击画面或按 F11 全屏 · Esc 退出全屏";
+            string size = peer.Width > 0 ? peer.Width + " × " + peer.Height + "    " + peer.Fps + " FPS     " : "";
+            info.Text = shown==0 ? "等待 Android 授权投屏…" : size + (phone.Status.Length>0 ? phone.Status : hint);
         }
 
         private Point? Map(Point mouse)

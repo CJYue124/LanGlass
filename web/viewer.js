@@ -116,6 +116,7 @@ for (const b of byId('modes').children) b.onclick = () => selectMode(b.dataset.m
 
 const messages = {
   denied: '电脑已拒绝请求，请使用新的配对码',
+  'control-disabled': '电脑已关闭控制请求，请选择仅观看',
   ended: '电脑已结束共享，请使用新的配对码',
   invalid: '配对码无效，请核对电脑上的新配对码',
   busy: '电脑正忙，请稍后再试',
@@ -356,6 +357,7 @@ function connect(pin) {
     else if (approved && typeof data === 'string' && data.startsWith('file ')) files.message(data);
     else if (approved && typeof data === 'string' && data.startsWith('quality ')) markQuality(data.slice(8));
     else if (data === 'pending') statusText('等待电脑确认', '请在电脑上确认本次请求');
+    else if (approved && data === 'control-disabled') notify('电脑已关闭控制请求');
     else if (approved && data === 'control-pending') {
       updateControl(false,true);
       notify('请在电脑上允许控制');

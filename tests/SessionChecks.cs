@@ -89,6 +89,83 @@ internal static class SessionChecks
         }
     }
 
+    private static void TestPreferences()
+    {
+        var p = Preferences.Parse(new[] { "name=工作站 A", "fps=24", "quality=smooth", "minutes=2",
+            "discovery=0", "control=0", "width=1132", @"folder=C:\Users\Public" });
+        var saved = Preferences.Parse(p.Lines());
+        Check(saved.Name == p.Name && saved.Fps == 24 && saved.Quality == "smooth" && saved.Minutes == 2 &&
+            !saved.Discovery && !saved.AllowControl && saved.Width == 1132 && saved.Folder == p.Folder,
+            "Settings did not round trip");
+        var bad = Preferences.Parse(new[] { "fps=0", "quality=bad", "name=\t", "height=-1", "minutes=1000" });
+        Check(bad.Fps == 30 && bad.Quality == "clear" && bad.Name == "Windows 电脑" && bad.Minutes == 5 &&
+            bad.Height > 0, "Invalid settings changed defaults");
+        Pair.Configure(saved);
+        string pin = Pair.Code;
+        Check(Pair.RemainingSeconds <= 120 && Pair.RemainingSeconds > 115 && Pair.FrameRate == 24, "Wrong host settings");
+        using (var denied = Connect("control", pin)) Expect(denied, "control-disabled");
+        using (var view = Connect("view", pin))
+        {
+            Expect(view, "pending");
+            var peer = Pair.Active;
+            Check(peer.Quality == "smooth" && !peer.ControlAllowed, "View policy not applied");
+            Pair.Decide(peer, Phase.Denied);
+            Expect(view, "denied");
+        }
+        Idle(pin);
+        Pair.Configure(new Preferences());
+        string request = "LanGlass/1 discover 1234567890abcdef12345678";
+        string endpoint = new Uri(server.Url).Authority;
+        Check(Discovery.Reply(request, endpoint) == "LanGlass/1 here 1234567890abcdef12345678 " + endpoint,
+            "Discovery includes unexpected data");
+        Check(Discovery.Reply(request + "0",endpoint) == null && Discovery.Reply(request.Replace("abcdef","hello!"),endpoint) == null,
+            "Malformed discovery request accepted");
+    }
+
+    private static string DeviceDescription()
+    {
+        var address = new Uri(server.Url);
+        using (var client = new TcpClient(address.Host, address.Port))
+        using (var tls = new SslStream(client.GetStream(), false,
+            (s, cert, chain, errors) => cert != null && LanIdentity.Hash(cert) == server.Identity.Fingerprint))
+        {
+            client.ReceiveTimeout = 3500;
+            tls.AuthenticateAsClient(address.Host, null, SslProtocols.Tls12, false);
+            LocalServer.Write(tls, "GET /device HTTP/1.1\r\nHost: " + address.Authority + "\r\n\r\n");
+            return new StreamReader(tls, Encoding.UTF8).ReadToEnd();
+        }
+    }
+
+    private static void TestDiscovery()
+    {
+        Check(DeviceDescription().StartsWith("HTTP/1.1 404"), "Device advertised when disabled");
+        server.DisplayName = "测试电脑";
+        Check(server.SetDiscovery(true), "Discovery port occupied, exit LanGlass for this test");
+        using (var socket = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)))
+        {
+            socket.Client.ReceiveTimeout = 2500;
+            var bytes=Encoding.ASCII.GetBytes("LanGlass/1 discover 1234567890abcdef12345678");
+            socket.Send(bytes, bytes.Length, new IPEndPoint(IPAddress.Loopback, Discovery.Port));
+            var source=new IPEndPoint(IPAddress.Any,0);
+            string answer=Encoding.ASCII.GetString(socket.Receive(ref source));
+            Check(source.Port==Discovery.Port && answer=="LanGlass/1 here 1234567890abcdef12345678 "+
+                new Uri(server.Url).Authority, "Unexpected reply");
+        }
+        Check(DeviceDescription().EndsWith("LanGlass/1\nready\ncontrol\n测试电脑"), "Device identity missing");
+        string code=Pair.Code;
+        using (var pending = Connect("files",code))
+        {
+            Expect(pending,"pending");
+            Check(DeviceDescription().EndsWith("LanGlass/1\nbusy\ncontrol\n测试电脑"), "Busy state missing");
+            Pair.Decide(Pair.Active,Phase.Denied);
+            Expect(pending,"denied");
+        }
+        Idle(code);
+        Check(server.SetDiscovery(false) && DeviceDescription().StartsWith("HTTP/1.1 404"),
+            "Stopping discovery did not hide metadata");
+        Console.WriteLine("Discovery on loopback, HTTPS identity, busy state and opt-out OK");
+    }
+
     private static void TestConnections()
     {
         string pin = Pair.Code;
@@ -256,7 +333,7 @@ internal static class SessionChecks
         Idle(pin);
     }
 
-    public static int Main()
+    public static int Main(string[] args)
     {
         string folder = Path.Combine(".work", "session-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
@@ -270,6 +347,8 @@ internal static class SessionChecks
                 ServicePointManager.ServerCertificateValidationCallback = (s, cert, chain, errors) =>
                     cert != null && LanIdentity.Hash(cert) == server.Identity.Fingerprint;
                 TestTransport();
+                TestPreferences();
+                if (Array.IndexOf(args,"-Discovery")>=0) TestDiscovery();
                 TestConnections();
                 TestFiles(folder);
                 TestDownloads(folder);
@@ -277,7 +356,7 @@ internal static class SessionChecks
                 TestPhone("cast-control", true); // Desktop only accepts video.
                 TestPhone("cast-control", false);
             }
-            Console.WriteLine("PASS: consent, code renewal, single peer, 20 reconnects, atomic file receipts, multi-file downloads, mirror rotation and control revocation");
+            Console.WriteLine("PASS: host settings, discovery format, consent, code renewal, single peer, 20 reconnects, atomic file receipts, multi-file downloads, mirror rotation and control revocation");
             return 0;
         }
         catch (Exception ex) { Console.Error.WriteLine(ex.Message); return 1; }

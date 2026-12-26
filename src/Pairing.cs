@@ -15,6 +15,8 @@ namespace LanGlass
         public readonly Stopwatch Sharing = new Stopwatch();
         public volatile Phase State;
         public volatile int Width, Height, Fps;
+        public volatile string Quality = "clear";
+        public volatile bool ControlAllowed = true;
         public Purpose Purpose;
         public readonly FileLink Files = new FileLink();
         public readonly PhoneScreen Phone = new PhoneScreen();
@@ -24,18 +26,28 @@ namespace LanGlass
         private readonly object inputLock = new object();
         private readonly Stopwatch controlWait = new Stopwatch();
         private DesktopInput input;
-        public Viewer(string address, string agent)
+        public Viewer(string address, string agent, string device = null)
         {
             Address = address;
             Device = agent.Contains("iPhone") ? "iPhone" : agent.Contains("iPad") ? "iPad" :
                 agent.Contains("Android") ? "Android" : agent.Contains("Windows") ? "Windows" : "浏览器";
+            if (Device == "Android" && !String.IsNullOrEmpty(device) && device.Length <= 128)
+            {
+                try
+                {
+                    var text = new System.Text.UTF8Encoding(false, true).GetString(Convert.FromBase64String(device));
+                    if (Preferences.ValidName(text)) Device = text;
+                }
+                catch (FormatException) { }
+                catch (System.Text.DecoderFallbackException) { }
+            }
         }
 
         public void Grant(bool allow)
         {
             lock (inputLock)
             {
-                if (allow && (State != Phase.Approved || !HasDesktop)) return;
+                if (allow && (State != Phase.Approved || !HasDesktop || !ControlAllowed)) return;
                 if (input != null) input.Dispose();
                 input = allow ? new DesktopInput() : null;
                 ControlEnabled = allow;
@@ -47,7 +59,7 @@ namespace LanGlass
         {
             lock (inputLock)
             {
-                if (!HasDesktop || State != Phase.Approved || ControlRequested || ControlEnabled) return;
+                if (!HasDesktop || !ControlAllowed || State != Phase.Approved || ControlRequested || ControlEnabled) return;
                 controlWait.Restart();
                 ControlRequested = true;
             }
@@ -82,6 +94,34 @@ namespace LanGlass
         private Viewer active;
         private string code;
         public const int RequestSeconds = 45;
+        private int minutes = 5;
+        private volatile bool allowControl = true;
+        public volatile int FrameRate = 30;
+        public volatile string DefaultQuality = "clear";
+
+        public int RemainingSeconds
+        {
+            get { lock (gate) return Math.Max(0, minutes * 60 - (int)lifetime.Elapsed.TotalSeconds); }
+        }
+
+        public bool AllowControl { get { return allowControl; } }
+
+        public void Configure(Preferences settings)
+        {
+            lock (gate)
+            {
+                if (minutes != settings.Minutes) { minutes = settings.Minutes; Renew(); }
+                FrameRate = settings.Fps;
+                allowControl = settings.AllowControl;
+                if (active != null && active.HasDesktop)
+                {
+                    active.ControlAllowed = allowControl;
+                    if (!allowControl) active.Grant(false);
+                    if (DefaultQuality != settings.Quality) active.Quality = settings.Quality;
+                }
+                DefaultQuality = settings.Quality;
+            }
+        }
         public Viewer Active { get { lock (gate) return active; } }
         public string Code
         {
@@ -90,7 +130,7 @@ namespace LanGlass
                 lock (gate)
                 {
                     if (active != null || stopped) return null;
-                    if (code == null || lifetime.Elapsed.TotalMinutes >= 5) Renew();
+                    if (code == null || lifetime.Elapsed.TotalMinutes >= minutes) Renew();
                     return code;
                 }
             }
@@ -131,6 +171,9 @@ namespace LanGlass
                 else if (request == expected + " cast") peer.Purpose = Purpose.Cast;
                 else if (request == expected + " cast-control") peer.Purpose = Purpose.CastControl;
                 else { failures++; return "invalid"; }
+                if (peer.Purpose == Purpose.Control && !allowControl) return "control-disabled";
+                peer.ControlAllowed = allowControl;
+                peer.Quality = DefaultQuality;
                 peer.Waiting.Start();
                 active = peer;
                 failures = 0;
@@ -166,9 +209,9 @@ namespace LanGlass
             }
         }
 
-        public void Handle(ViewSocket socket, string address, string agent)
+        public void Handle(ViewSocket socket, string address, string agent, string device = null)
         {
-            var peer = new Viewer(address, agent);
+            var peer = new Viewer(address, agent, device);
             string result = TryPair(socket.Receive(), peer);
             if (result != null) { socket.Text(result); return; }
             try
@@ -228,11 +271,10 @@ namespace LanGlass
             socket.Text("ended");
         }
 
-        private static void Run(ViewSocket socket, Viewer peer)
+        private void Run(ViewSocket socket, Viewer peer)
         {
             var clock = Stopwatch.StartNew();
             long ping = 3000, lastHeard = 0, lastAck = 0, stats = 0;
-            const double frameMs = 1000.0 / 30;
             double nextFrame = 0;
             int outstanding = 0, displayed = 0;
             bool approved = false, control = false, asked = false, video = false, fallback = false;
@@ -275,6 +317,13 @@ namespace LanGlass
                             socket.Text(peer.HasDesktop ? "approved" : "files-only");
                             stats = now;
                         }
+                        if (peer.HasDesktop && quality != peer.Quality)
+                        {
+                            quality = peer.Quality;
+                            if (capture != null) capture.SetQuality(quality);
+                            nextFrame = 0;
+                            socket.Text("quality " + quality);
+                        }
                         if (control != peer.ControlEnabled || (asked && !peer.ControlRequested))
                         {
                             control = peer.ControlEnabled;
@@ -302,6 +351,7 @@ namespace LanGlass
                             peer.RequestControl();
                             asked = peer.ControlRequested;
                             if (asked) socket.Text("control-pending");
+                            else if (!peer.ControlAllowed) socket.Text("control-disabled");
                         }
                         else if (approved && command == "release-control") peer.Grant(false);
                         else if (approved && peer.HasDesktop && (command == "video avc" || command == "video jpeg"))
@@ -320,7 +370,7 @@ namespace LanGlass
                             if (next != "native" && next != "smooth" && next != "clear") throw new FormatException();
                             if (quality != next && now >= qualityAfter)
                             {
-                                quality = next;
+                                peer.Quality = quality = next;
                                 if (capture != null) capture.SetQuality(quality);
                                 nextFrame = 0;
                                 qualityAfter = now + 600;
@@ -357,6 +407,7 @@ namespace LanGlass
                     if (!ready || peer.State != Phase.Approved || clock.ElapsedMilliseconds < nextFrame) continue;
                     // Preserve the absolute cadence through slight scheduler jitter.
                     // After a slow receiver catches up, do not burst stale frames.
+                    double frameMs = 1000.0 / FrameRate;
                     long start = clock.ElapsedMilliseconds;
                     if (start - nextFrame > frameMs) nextFrame = start;
                     nextFrame += frameMs;

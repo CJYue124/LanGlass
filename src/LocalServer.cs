@@ -17,7 +17,8 @@ namespace LanGlass
 {
     internal sealed class LanAddress
     {
-        public string Name;
+        public string Name, Id;
+        public int Index;
         public IPAddress IP, Mask;
         private int priority;
 
@@ -55,7 +56,8 @@ namespace LanGlass
                     int rank = info.GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork) ? 10 : 0;
                     if (nic.NetworkInterfaceType == NetworkInterfaceType.Wireless80211) rank += 2;
                     if (nic.NetworkInterfaceType == NetworkInterfaceType.Ethernet) rank++;
-                    result.Add(new LanAddress { Name = nic.Name, IP = ip.Address, Mask = ip.IPv4Mask, priority = rank });
+                    result.Add(new LanAddress { Name = nic.Name, Id = nic.Id, Index = info.GetIPv4Properties().Index,
+                        IP = ip.Address, Mask = ip.IPv4Mask, priority = rank });
                 }
             }
             return result.OrderByDescending(a => a.priority).ToList();
@@ -69,6 +71,29 @@ namespace LanGlass
         public readonly string Url;
         public readonly LanIdentity Identity;
         public readonly Pairing Pairing = new Pairing();
+        public volatile string DisplayName = "Windows 电脑";
+        private volatile Discovery discovery;
+        public bool Discoverable
+        {
+            get { var running = discovery; return running != null && !running.Failed; }
+        }
+
+        public bool SetDiscovery(bool enabled)
+        {
+            if ((!enabled || !Discoverable) && discovery != null)
+            {
+                var old = discovery;
+                discovery = null;
+                old.Dispose();
+            }
+            if (enabled && discovery == null && !stopped)
+            {
+                try { discovery = new Discovery(Address, Url.Substring(8)); }
+                catch (SocketException) { return false; }
+            }
+            return Discoverable == enabled;
+        }
+
         private readonly TcpListener listener;
         private readonly HashSet<TcpClient> clients = new HashSet<TcpClient>();
         private volatile bool stopped;
@@ -139,6 +164,16 @@ namespace LanGlass
                 Dictionary<string, string> headers;
                 string path = ReadRequest(stream, out headers);
                 if (stopped || headers["Host"] != Url.Substring(8)) return;
+                if (path == "/device" && Discoverable)
+                {
+                    string text = "LanGlass/1\n" + (Pairing.Active == null ? "ready" : "busy") + "\n" +
+                        (Pairing.AllowControl ? "control" : "view") + "\n" + DisplayName;
+                    byte[] bytes = Encoding.UTF8.GetBytes(text);
+                    Write(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n" +
+                        "Cache-Control: no-store\r\nContent-Length: " + bytes.Length + "\r\nConnection: close\r\n\r\n");
+                    stream.Write(bytes, 0, bytes.Length);
+                    return;
+                }
                 if (path == "/view")
                 {
                     if (headers["Origin"] != Url || !headers["Upgrade"].Equals("websocket", StringComparison.OrdinalIgnoreCase)
@@ -147,7 +182,9 @@ namespace LanGlass
                     var socket = new ViewSocket(stream, headers["Sec-WebSocket-Key"]);
                     string agent;
                     headers.TryGetValue("User-Agent", out agent);
-                    Pairing.Handle(socket, peer.ToString(), agent ?? "");
+                    string device;
+                    headers.TryGetValue("X-LanGlass-Device", out device);
+                    Pairing.Handle(socket, peer.ToString(), agent ?? "", device);
                     socket.Close();
                     // Let browsers distinguish an intentional end from a TLS reset.
                     stream.ShutdownAsync().GetAwaiter().GetResult();
@@ -238,6 +275,7 @@ namespace LanGlass
         {
             if (stopped) return;
             stopped = true;
+            SetDiscovery(false);
             Pairing.Stop();
             listener.Stop();
             lock (clients)

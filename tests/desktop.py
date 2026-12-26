@@ -92,6 +92,10 @@ class App:
 
     def qr(self, previous=None):
         def decode():
+            labels = windows(self.pid, self.hwnd)
+            if labels.get('二维码'):
+                user.SendMessageW(labels['二维码'], 0xF5, 0, 0)
+                return None
             result = zxingcpp.read_barcode(snapshot(self.hwnd))
             if result and result.text != previous:
                 return result.text
